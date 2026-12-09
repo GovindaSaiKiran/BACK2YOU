@@ -1,0 +1,370 @@
+"""
+FastAPI routes for BACK2YOU AI Assistant & Autonomous Agent.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+from typing import Any, Optional
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
+
+from ..core.firebase_admin import AuthenticatedUser, get_current_user, get_optional_user
+from ..core.firestore_client import FirestoreGateway, FirestoreGatewayError, SERVER_TIMESTAMP
+from ..core.rate_limiter import chat_rate_limiter, guest_rate_limiter, usage_tracker
+from ..services.agent_service import (
+    load_conversation_messages,
+    run_agent_turn,
+)
+from ..services.agent_tools import execute_confirmed_pending_action
+from ..services.gemini_service import GeminiService, GeminiServiceError
+
+router = APIRouter(prefix="/api/v1/ai", tags=["ai"])
+
+ALLOWED_IMAGE_TYPES = {"image/jpeg", "image/png", "image/webp"}
+MAX_IMAGE_BYTES = 5 * 1024 * 1024  # 5 MB
+MAX_MESSAGE_LENGTH = 2000
+
+_gemini_singleton: Optional[GeminiService] = None
+
+
+def get_gemini_service() -> GeminiService:
+    global _gemini_singleton
+    if _gemini_singleton is None:
+        _gemini_singleton = GeminiService()
+    return _gemini_singleton
+
+
+def _decode_image_data_url(data_url: str) -> tuple[bytes, str]:
+    if not data_url.startswith("data:") or ";base64," not in data_url:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid image payload format. Expected base64 data URL.",
+        )
+    header, b64_data = data_url.split(";base64,", 1)
+    mime_type = header.removeprefix("data:").strip().lower()
+    if mime_type not in ALLOWED_IMAGE_TYPES:
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail="Unsupported image format. Please upload JPEG, PNG, or WebP.",
+        )
+    try:
+        raw_bytes = base64.b64decode(b64_data, validate=True)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Corrupted base64 image data.",
+        ) from exc
+
+    if len(raw_bytes) == 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="Uploaded image is empty."
+        )
+    if len(raw_bytes) > MAX_IMAGE_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail="Image size exceeds 5 MB limit.",
+        )
+    return raw_bytes, mime_type
+
+
+class GuestMessageItem(BaseModel):
+    role: str = Field(pattern="^(user|assistant)$")
+    text: str = Field(min_length=1, max_length=2000)
+
+
+class ChatRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=MAX_MESSAGE_LENGTH)
+    conversationId: Optional[str] = Field(default=None, max_length=128)
+    guestHistory: Optional[list[GuestMessageItem]] = Field(default=None, max_length=12)
+    imageDataUrl: Optional[str] = None
+
+
+class ExecuteActionRequest(BaseModel):
+    actionId: str = Field(min_length=4, max_length=128)
+    decision: str = Field(default="confirm", pattern="^(confirm|cancel)$")
+    conversationId: Optional[str] = Field(default=None, max_length=128)
+
+
+def _apply_rate_limit(request: Request, user: Optional[AuthenticatedUser]) -> None:
+    if user:
+        chat_rate_limiter.check(f"user:{user.uid}")
+    else:
+        client_host = request.client.host if request.client else "unknown"
+        guest_rate_limiter.check(f"guest:{client_host}")
+
+
+@router.post("/chat")
+def chat_endpoint(
+    payload: ChatRequest,
+    request: Request,
+    user: Optional[AuthenticatedUser] = Depends(get_optional_user),
+):
+    _apply_rate_limit(request, user)
+    usage_tracker.inc("chat_requests")
+
+    image_bytes: Optional[bytes] = None
+    image_mime: Optional[str] = None
+    if payload.imageDataUrl:
+        image_bytes, image_mime = _decode_image_data_url(payload.imageDataUrl)
+
+    try:
+        gemini = get_gemini_service()
+        firestore = FirestoreGateway(id_token=user.id_token if user else None)
+        guest_hist = (
+            [m.model_dump() for m in payload.guestHistory]
+            if payload.guestHistory
+            else None
+        )
+        return run_agent_turn(
+            message=payload.message,
+            user=user,
+            firestore=firestore,
+            gemini=gemini,
+            conversation_id=payload.conversationId,
+            guest_history=guest_hist,
+            attached_image_bytes=image_bytes,
+            attached_image_mime=image_mime,
+        )
+    except GeminiServiceError as exc:
+        usage_tracker.inc("errors")
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    except FirestoreGatewayError as exc:
+        usage_tracker.inc("errors")
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@router.post("/chat/stream")
+def chat_stream_endpoint(
+    payload: ChatRequest,
+    request: Request,
+    user: Optional[AuthenticatedUser] = Depends(get_optional_user),
+):
+    """Server-Sent Events streaming endpoint wrapping the controlled agent turn."""
+    _apply_rate_limit(request, user)
+    usage_tracker.inc("chat_requests")
+
+    image_bytes: Optional[bytes] = None
+    image_mime: Optional[str] = None
+    if payload.imageDataUrl:
+        image_bytes, image_mime = _decode_image_data_url(payload.imageDataUrl)
+
+    def event_stream():
+        try:
+            gemini = get_gemini_service()
+            firestore = FirestoreGateway(id_token=user.id_token if user else None)
+            guest_hist = (
+                [m.model_dump() for m in payload.guestHistory]
+                if payload.guestHistory
+                else None
+            )
+            result = run_agent_turn(
+                message=payload.message,
+                user=user,
+                firestore=firestore,
+                gemini=gemini,
+                conversation_id=payload.conversationId,
+                guest_history=guest_hist,
+                attached_image_bytes=image_bytes,
+                attached_image_mime=image_mime,
+            )
+
+            reply = result["reply"]
+            words = reply.split(" ")
+            chunk_size = 6
+            for i in range(0, len(words), chunk_size):
+                piece = " ".join(words[i : i + chunk_size])
+                if i + chunk_size < len(words):
+                    piece += " "
+                yield f"event: chunk\ndata: {json.dumps({'text': piece})}\n\n"
+
+            yield f"event: done\ndata: {json.dumps(result)}\n\n"
+        except (GeminiServiceError, FirestoreGatewayError) as exc:
+            usage_tracker.inc("errors")
+            yield f"event: error\ndata: {json.dumps({'detail': str(exc), 'statusCode': exc.status_code})}\n\n"
+        except Exception as exc:
+            usage_tracker.inc("errors")
+            yield f"event: error\ndata: {json.dumps({'detail': str(exc), 'statusCode': 500})}\n\n"
+
+    return StreamingResponse(event_stream(), media_type="text/event-stream")
+
+
+@router.get("/conversations")
+def list_conversations(user: AuthenticatedUser = Depends(get_current_user)):
+    firestore = FirestoreGateway(id_token=user.id_token)
+    try:
+        items = firestore.query_collection(
+            f"users/{user.uid}/conversations",
+            order_by_field="updatedAt",
+            descending=True,
+            limit_count=30,
+        )
+        return {"conversations": items}
+    except FirestoreGatewayError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@router.get("/conversations/{conversation_id}")
+def get_conversation_detail(
+    conversation_id: str,
+    user: AuthenticatedUser = Depends(get_current_user),
+):
+    firestore = FirestoreGateway(id_token=user.id_token)
+    try:
+        conv = firestore.get_document(
+            f"users/{user.uid}/conversations/{conversation_id}"
+        )
+        if not conv:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Conversation not found.",
+            )
+        if conv.get("uid") != user.uid:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied.",
+            )
+        messages = load_conversation_messages(firestore, user.uid, conversation_id)
+        return {"conversation": conv, "messages": messages}
+    except FirestoreGatewayError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@router.delete("/conversations/{conversation_id}")
+def delete_conversation(
+    conversation_id: str,
+    user: AuthenticatedUser = Depends(get_current_user),
+):
+    firestore = FirestoreGateway(id_token=user.id_token)
+    try:
+        conv = firestore.get_document(
+            f"users/{user.uid}/conversations/{conversation_id}"
+        )
+        if not conv:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Conversation not found.",
+            )
+        if conv.get("uid") != user.uid:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied.",
+            )
+        messages = load_conversation_messages(firestore, user.uid, conversation_id)
+        for msg in messages:
+            firestore.delete_document(
+                f"users/{user.uid}/conversations/{conversation_id}/messages/{msg['id']}"
+            )
+        firestore.delete_document(
+            f"users/{user.uid}/conversations/{conversation_id}"
+        )
+        return {"deleted": True, "conversationId": conversation_id}
+    except FirestoreGatewayError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@router.post("/analyze-image")
+async def analyze_image_endpoint(
+    request: Request,
+    file: Optional[UploadFile] = File(default=None),
+    context: Optional[str] = Form(default=None),
+    user: Optional[AuthenticatedUser] = Depends(get_optional_user),
+):
+    _apply_rate_limit(request, user)
+
+    if file is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Please upload an image file.",
+        )
+
+    mime_type = (file.content_type or "").lower()
+    if mime_type not in ALLOWED_IMAGE_TYPES:
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail="Unsupported image format. Please upload JPEG, PNG, or WebP.",
+        )
+
+    image_bytes = await file.read()
+    if not image_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="Uploaded file is empty."
+        )
+    if len(image_bytes) > MAX_IMAGE_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail="Image size exceeds 5 MB limit.",
+        )
+
+    try:
+        gemini = get_gemini_service()
+        attrs, cached = gemini.analyze_item_image(
+            image_bytes, mime_type, user_context=context
+        )
+        usage_tracker.inc("image_analyses")
+        if cached:
+            usage_tracker.inc("image_cache_hits")
+        return {
+            "cached": cached,
+            "attributes": attrs.model_dump(),
+            "disclaimer": "Visual attributes are descriptive only and do not verify ownership.",
+        }
+    except GeminiServiceError as exc:
+        usage_tracker.inc("errors")
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@router.post("/execute-confirmed-action")
+def execute_confirmed_action_endpoint(
+    payload: ExecuteActionRequest,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+):
+    _apply_rate_limit(request, user)
+    firestore = FirestoreGateway(id_token=user.id_token)
+
+    try:
+        if payload.decision == "cancel":
+            doc_path = f"users/{user.uid}/pendingActions/{payload.actionId}"
+            record = firestore.get_document(doc_path)
+            if not record:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Pending action not found.",
+                )
+            firestore.update_document(
+                doc_path, {"status": "cancelled", "cancelledAt": SERVER_TIMESTAMP}
+            )
+            cancel_msg = "Action cancelled. No changes were saved."
+            if payload.conversationId:
+                firestore.add_document(
+                    f"users/{user.uid}/conversations/{payload.conversationId}/messages",
+                    {
+                        "role": "assistant",
+                        "text": cancel_msg,
+                        "createdAt": SERVER_TIMESTAMP,
+                    },
+                )
+            return {"cancelled": True, "message": cancel_msg}
+
+        result = execute_confirmed_pending_action(
+            action_id=payload.actionId,
+            user=user,
+            firestore=firestore,
+        )
+        if payload.conversationId:
+            firestore.add_document(
+                f"users/{user.uid}/conversations/{payload.conversationId}/messages",
+                {
+                    "role": "assistant",
+                    "text": result["message"],
+                    "createdAt": SERVER_TIMESTAMP,
+                },
+            )
+        return {"executed": True, "result": result}
+    except FirestoreGatewayError as exc:
+        usage_tracker.inc("errors")
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc

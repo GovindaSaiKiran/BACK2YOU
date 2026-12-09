@@ -1,0 +1,232 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    // Users collection:
+    // - Signed-in users can read their own profile.
+    // - On create, uid must match auth.uid and role must be "user" (never "admin").
+    // - On update, users may only update displayName and updatedAt; role/uid/email/createdAt cannot be altered.
+    match /users/{uid} {
+      allow read: if isOwner(uid);
+
+      allow create: if isOwner(uid)
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.role == "user"
+        && request.resource.data.keys().hasOnly([
+          "uid",
+          "displayName",
+          "email",
+          "role",
+          "createdAt",
+          "updatedAt"
+        ]);
+
+      allow update: if isOwner(uid)
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.role == resource.data.role
+        && request.resource.data.email == resource.data.email
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          "displayName",
+          "updatedAt"
+        ]);
+
+      allow delete: if false;
+
+      // Private AI assistant conversations & confirmation actions per user
+      match /conversations/{conversationId} {
+        allow read, write: if isOwner(uid);
+
+        match /messages/{messageId} {
+          allow read, write: if isOwner(uid);
+        }
+      }
+
+      match /pendingActions/{actionId} {
+        allow read, write: if isOwner(uid);
+      }
+    }
+
+    // Items collection (public-safe item reports):
+    // - Public listings are readable by anyone.
+    // - Only the authenticated reporter can create, update, or delete their own report.
+    match /items/{itemId} {
+      allow read: if true;
+
+      allow create: if isSignedIn()
+        && request.resource.data.reporterUid == request.auth.uid;
+
+      allow update: if isSignedIn()
+        && resource.data.reporterUid == request.auth.uid
+        && request.resource.data.reporterUid == resource.data.reporterUid;
+
+      allow delete: if isSignedIn()
+        && resource.data.reporterUid == request.auth.uid;
+
+      // Private verification evidence: never readable by arbitrary users.
+      // Only the parent item reporter can read or write their own private verification doc;
+      // backend verification uses the Firebase Admin SDK (which bypasses rules).
+      match /private/{docId} {
+        allow read: if isSignedIn()
+          && exists(/databases/$(database)/documents/items/$(itemId))
+          && get(/databases/$(database)/documents/items/$(itemId)).data.reporterUid == request.auth.uid;
+
+        allow write: if isSignedIn()
+          && existsAfter(/databases/$(database)/documents/items/$(itemId))
+          && getAfter(/databases/$(database)/documents/items/$(itemId)).data.reporterUid == request.auth.uid;
+      }
+    }
+
+    // Candidate matches: readable only by the involved lost or found item reporters.
+    // Created/managed by backend services (Admin SDK).
+    match /matches/{matchId} {
+      allow read: if isSignedIn()
+        && (
+          resource.data.lostReporterUid == request.auth.uid
+          || resource.data.foundReporterUid == request.auth.uid
+        );
+      allow write: if false;
+    }
+
+    // Ownership claims:
+    // - Readable only by claimantUid or ownerOrFinderUid.
+    // - Claimant can create a claim with initial status "pending" and cannot claim their own item.
+    // - ownerOrFinderUid may update status, recoveryStep, and updatedAt.
+    // - claimantUid may ONLY set conversationId from null once during claim creation.
+    match /claims/{claimId} {
+      allow read: if isSignedIn()
+        && (
+          resource.data.claimantUid == request.auth.uid
+          || resource.data.ownerOrFinderUid == request.auth.uid
+        );
+
+      allow create: if isSignedIn()
+        && request.resource.data.claimantUid == request.auth.uid
+        && request.resource.data.ownerOrFinderUid is string
+        && request.resource.data.ownerOrFinderUid.size() > 0
+        && request.resource.data.claimantUid != request.resource.data.ownerOrFinderUid
+        && request.resource.data.status == "pending";
+
+      allow update: if isSignedIn()
+        && (
+          (
+            resource.data.ownerOrFinderUid == request.auth.uid
+            && request.resource.data.claimantUid == resource.data.claimantUid
+            && request.resource.data.ownerOrFinderUid == resource.data.ownerOrFinderUid
+            && request.resource.data.itemId == resource.data.itemId
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              "status",
+              "recoveryStep",
+              "updatedAt"
+            ])
+          )
+          || (
+            resource.data.claimantUid == request.auth.uid
+            && (!("conversationId" in resource.data) || resource.data.conversationId == null)
+            && request.resource.data.conversationId is string
+            && request.resource.data.conversationId.size() > 0
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              "conversationId",
+              "updatedAt"
+            ])
+            && existsAfter(/databases/$(database)/documents/conversations/$(request.resource.data.conversationId))
+            && request.auth.uid in getAfter(/databases/$(database)/documents/conversations/$(request.resource.data.conversationId)).data.participantUids
+          )
+        );
+
+      allow delete: if false;
+
+      // Private AI assistant conversations & confirmation actions per user
+      match /conversations/{conversationId} {
+        allow read, write: if isOwner(uid);
+
+        match /messages/{messageId} {
+          allow read, write: if isOwner(uid);
+        }
+      }
+
+      match /pendingActions/{actionId} {
+        allow read, write: if isOwner(uid);
+      }
+    }
+
+    // Claim-linked conversations:
+    // - Only the two listed participantUids can read or update metadata.
+    // - Signed-in participant may create a 2-party conversation.
+    // - Updates are restricted to lastMessageText, lastMessageAt, and status with immutable participantUids.
+    match /conversations/{conversationId} {
+      allow read: if isSignedIn()
+        && request.auth.uid in resource.data.participantUids;
+
+      allow create: if isSignedIn()
+        && request.resource.data.participantUids is list
+        && request.resource.data.participantUids.size() == 2
+        && request.auth.uid in request.resource.data.participantUids
+        && request.resource.data.participantUids[0] != request.resource.data.participantUids[1];
+
+      allow update: if isSignedIn()
+        && request.auth.uid in resource.data.participantUids
+        && request.resource.data.participantUids == resource.data.participantUids
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          "lastMessageText",
+          "lastMessageAt",
+          "status"
+        ]);
+
+      allow delete: if false;
+
+      // Messages inside a conversation:
+      // - Only conversation participants may read or create messages.
+      // - senderUid must match request.auth.uid and text must be non-empty <= 2000 chars.
+      match /messages/{messageId} {
+        allow read: if isSignedIn()
+          && exists(/databases/$(database)/documents/conversations/$(conversationId))
+          && request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)).data.participantUids;
+
+        allow create: if isSignedIn()
+          && exists(/databases/$(database)/documents/conversations/$(conversationId))
+          && request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)).data.participantUids
+          && request.resource.data.senderUid == request.auth.uid
+          && request.resource.data.text is string
+          && request.resource.data.text.trim().size() > 0
+          && request.resource.data.text.size() <= 2000;
+
+        allow update, delete: if false;
+      }
+    }
+
+    // Notifications:
+    // - Read, mark-read update, and delete are strictly scoped to recipientUid.
+    // - Signed-in users can create notifications (e.g., claim submissions notifying item owners).
+    match /notifications/{notificationId} {
+      allow read: if isSignedIn()
+        && resource.data.recipientUid == request.auth.uid;
+
+      allow create: if isSignedIn()
+        && request.resource.data.recipientUid is string
+        && request.resource.data.recipientUid.size() > 0
+        && (!("read" in request.resource.data) || request.resource.data.read == false);
+
+      allow update: if isSignedIn()
+        && resource.data.recipientUid == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["read"])
+        && request.resource.data.read is bool;
+
+      allow delete: if isSignedIn()
+        && resource.data.recipientUid == request.auth.uid;
+    }
+
+    // Default deny for any unspecified collection
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
