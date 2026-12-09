@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
@@ -22,10 +23,13 @@ from ..services.agent_service import (
 from ..services.agent_tools import execute_confirmed_pending_action
 from ..services.gemini_service import GeminiService, GeminiServiceError
 
+logger = logging.getLogger(__name__)
+
 router = APIRouter(prefix="/api/v1/ai", tags=["ai"])
 
 ALLOWED_IMAGE_TYPES = {"image/jpeg", "image/png", "image/webp"}
 MAX_IMAGE_BYTES = 5 * 1024 * 1024  # 5 MB
+MAX_IMAGE_DATA_URL_LENGTH = 7_000_000
 MAX_MESSAGE_LENGTH = 2000
 
 _gemini_singleton: Optional[GeminiService] = None
@@ -36,6 +40,25 @@ def get_gemini_service() -> GeminiService:
     if _gemini_singleton is None:
         _gemini_singleton = GeminiService()
     return _gemini_singleton
+
+
+def _verify_image_magic_bytes(raw_bytes: bytes, claimed_mime: str) -> None:
+    """Verify actual image file signature matches the claimed JPEG/PNG/WebP MIME type."""
+    if claimed_mime == "image/jpeg" and raw_bytes.startswith(b"\xff\xd8\xff"):
+        return
+    if claimed_mime == "image/png" and raw_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        return
+    if (
+        claimed_mime == "image/webp"
+        and len(raw_bytes) >= 12
+        and raw_bytes[:4] == b"RIFF"
+        and raw_bytes[8:12] == b"WEBP"
+    ):
+        return
+    raise HTTPException(
+        status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+        detail="Image file signature does not match a valid JPEG, PNG, or WebP image.",
+    )
 
 
 def _decode_image_data_url(data_url: str) -> tuple[bytes, str]:
@@ -68,6 +91,7 @@ def _decode_image_data_url(data_url: str) -> tuple[bytes, str]:
             status_code=status.HTTP_413_CONTENT_TOO_LARGE,
             detail="Image size exceeds 5 MB limit.",
         )
+    _verify_image_magic_bytes(raw_bytes, mime_type)
     return raw_bytes, mime_type
 
 
@@ -80,7 +104,7 @@ class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=MAX_MESSAGE_LENGTH)
     conversationId: Optional[str] = Field(default=None, max_length=128)
     guestHistory: Optional[list[GuestMessageItem]] = Field(default=None, max_length=12)
-    imageDataUrl: Optional[str] = None
+    imageDataUrl: Optional[str] = Field(default=None, max_length=MAX_IMAGE_DATA_URL_LENGTH)
 
 
 class ExecuteActionRequest(BaseModel):
@@ -89,11 +113,21 @@ class ExecuteActionRequest(BaseModel):
     conversationId: Optional[str] = Field(default=None, max_length=128)
 
 
+def _extract_client_ip(request: Request) -> str:
+    """Extract rightmost untrusted client IP from X-Forwarded-For or fallback to socket host."""
+    forwarded_for = request.headers.get("x-forwarded-for", "")
+    if forwarded_for:
+        parts = [ip.strip() for ip in forwarded_for.split(",") if ip.strip()]
+        if parts:
+            return parts[-1]
+    return request.client.host if request.client else "unknown"
+
+
 def _apply_rate_limit(request: Request, user: Optional[AuthenticatedUser]) -> None:
     if user:
         chat_rate_limiter.check(f"user:{user.uid}")
     else:
-        client_host = request.client.host if request.client else "unknown"
+        client_host = _extract_client_ip(request)
         guest_rate_limiter.check(f"guest:{client_host}")
 
 
@@ -187,7 +221,8 @@ def chat_stream_endpoint(
             yield f"event: error\ndata: {json.dumps({'detail': str(exc), 'statusCode': exc.status_code})}\n\n"
         except Exception as exc:
             usage_tracker.inc("errors")
-            yield f"event: error\ndata: {json.dumps({'detail': str(exc), 'statusCode': 500})}\n\n"
+            logger.exception("Unexpected error in chat stream: %s", exc)
+            yield f"event: error\ndata: {json.dumps({'detail': 'An unexpected internal error occurred. Please try again.', 'statusCode': 500})}\n\n"
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")
 
@@ -270,7 +305,7 @@ def delete_conversation(
 async def analyze_image_endpoint(
     request: Request,
     file: Optional[UploadFile] = File(default=None),
-    context: Optional[str] = Form(default=None),
+    context: Optional[str] = Form(default=None, max_length=200),
     user: Optional[AuthenticatedUser] = Depends(get_optional_user),
 ):
     _apply_rate_limit(request, user)
@@ -288,16 +323,26 @@ async def analyze_image_endpoint(
             detail="Unsupported image format. Please upload JPEG, PNG, or WebP.",
         )
 
-    image_bytes = await file.read()
+    chunks: list[bytes] = []
+    total_read = 0
+    while True:
+        chunk = await file.read(64 * 1024)
+        if not chunk:
+            break
+        total_read += len(chunk)
+        if total_read > MAX_IMAGE_BYTES:
+            raise HTTPException(
+                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                detail="Image size exceeds 5 MB limit.",
+            )
+        chunks.append(chunk)
+
+    image_bytes = b"".join(chunks)
     if not image_bytes:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail="Uploaded file is empty."
         )
-    if len(image_bytes) > MAX_IMAGE_BYTES:
-        raise HTTPException(
-            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-            detail="Image size exceeds 5 MB limit.",
-        )
+    _verify_image_magic_bytes(image_bytes, mime_type)
 
     try:
         gemini = get_gemini_service()
@@ -334,6 +379,16 @@ def execute_confirmed_action_endpoint(
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail="Pending action not found.",
+                )
+            if record.get("uid") != user.uid:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Forbidden: you cannot cancel another user's pending action.",
+                )
+            if record.get("status") != "pending":
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Pending action was already {record.get('status')}.",
                 )
             firestore.update_document(
                 doc_path, {"status": "cancelled", "cancelledAt": SERVER_TIMESTAMP}

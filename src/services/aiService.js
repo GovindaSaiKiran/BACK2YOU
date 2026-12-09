@@ -25,12 +25,62 @@ async function parseErrorResponse(response) {
   }
 }
 
-export function fileToDataUrl(file) {
+function readFileAsRawDataUrl(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader()
     reader.onload = () => resolve(String(reader.result || ''))
     reader.onerror = () => reject(new Error('Failed to read selected image.'))
     reader.readAsDataURL(file)
+  })
+}
+
+export function fileToDataUrl(file, maxDimension = 1024, quality = 0.8) {
+  if (
+    typeof document === 'undefined' ||
+    typeof URL === 'undefined' ||
+    typeof URL.createObjectURL !== 'function'
+  ) {
+    return readFileAsRawDataUrl(file)
+  }
+
+  return new Promise((resolve, reject) => {
+    const objectUrl = URL.createObjectURL(file)
+    const img = new Image()
+
+    img.onload = () => {
+      try {
+        URL.revokeObjectURL(objectUrl)
+        const largestSide = Math.max(img.width, img.height)
+        if (!largestSide) {
+          resolve(readFileAsRawDataUrl(file))
+          return
+        }
+        const scale = Math.min(1, maxDimension / largestSide)
+        const width = Math.max(1, Math.round(img.width * scale))
+        const height = Math.max(1, Math.round(img.height * scale))
+
+        const canvas = document.createElement('canvas')
+        canvas.width = width
+        canvas.height = height
+        const ctx = canvas.getContext('2d')
+        if (!ctx) {
+          resolve(readFileAsRawDataUrl(file))
+          return
+        }
+        ctx.drawImage(img, 0, 0, width, height)
+        const compressed = canvas.toDataURL('image/jpeg', quality)
+        resolve(compressed.length > 0 ? compressed : readFileAsRawDataUrl(file))
+      } catch {
+        resolve(readFileAsRawDataUrl(file))
+      }
+    }
+
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl)
+      readFileAsRawDataUrl(file).then(resolve, reject)
+    }
+
+    img.src = objectUrl
   })
 }
 

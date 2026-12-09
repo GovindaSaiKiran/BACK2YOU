@@ -12,12 +12,13 @@ import {
   Send,
   ShieldAlert,
   Sparkles,
+  Square,
   Trash2,
   X,
 } from 'lucide-react'
 import { Badge } from '../common/Badge'
 import { Button } from '../common/Button'
-import { useAuth } from '../../contexts/AuthContext'
+import { useAuth } from '../../contexts/authContext'
 import {
   executeConfirmedAction,
   fetchAIConversationDetail,
@@ -144,7 +145,8 @@ export function AssistantPanel({
   }, [conversationId, isAuthenticated])
 
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: 'smooth' })
+    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches
+    endRef.current?.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth' })
   }, [messages, sending])
 
   useEffect(() => {
@@ -345,7 +347,13 @@ export function AssistantPanel({
       ) : null}
 
       {/* Message Stream */}
-      <div className="flex-1 overflow-y-auto p-4 space-y-4">
+      <div
+        role="log"
+        aria-live="polite"
+        aria-relevant="additions"
+        aria-label="AI conversation messages"
+        className="flex-1 overflow-y-auto p-4 space-y-4"
+      >
         {loadingHistory ? (
           <div role="status" className="space-y-3 animate-pulse py-4">
             <span className="sr-only">Loading conversation...</span>
@@ -414,7 +422,7 @@ export function AssistantPanel({
                   {isUser ? (
                     <p className="whitespace-pre-wrap wrap-break-word">{msg.text}</p>
                   ) : msg.streaming && !msg.text ? (
-                    <div className="flex items-center gap-2 text-xs text-text-muted py-1">
+                    <div role="status" className="flex items-center gap-2 text-xs text-text-muted py-1">
                       <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
                       <span>Thinking...</span>
                     </div>
@@ -510,7 +518,7 @@ export function AssistantPanel({
                     <button
                       type="button"
                       onClick={() => handleCopy(msg.id, msg.text)}
-                      className="inline-flex items-center gap-1 text-[11px] text-text-subtle hover:text-text cursor-pointer"
+                      className="inline-flex items-center gap-1.5 min-h-10 px-2 rounded-md text-xs text-text-subtle hover:text-text hover:bg-surface-muted cursor-pointer"
                       aria-label="Copy response"
                     >
                       {copiedId === msg.id ? (
@@ -586,9 +594,9 @@ export function AssistantPanel({
               type="button"
               onClick={clearSelectedImage}
               aria-label="Remove attached image"
-              className="text-text-subtle hover:text-danger cursor-pointer p-1"
+              className="w-10 h-10 inline-flex items-center justify-center rounded-lg text-text-subtle hover:text-danger hover:bg-surface-muted cursor-pointer"
             >
-              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+              <Trash2 className="w-4 h-4" aria-hidden="true" />
             </button>
           </div>
         ) : null}
@@ -623,24 +631,34 @@ export function AssistantPanel({
             value={inputText}
             onChange={(e) => setInputText(e.target.value)}
             onKeyDown={handleKeyDown}
-            disabled={sending}
+            readOnly={sending}
+            aria-busy={sending}
             placeholder="Ask about items, matches, claims, or attach a photo..."
-            className="flex-1 min-h-11 max-h-28 resize-none rounded-lg border border-border-strong bg-surface px-3.5 py-2.5 text-sm text-text placeholder:text-text-subtle disabled:opacity-60"
+            className="flex-1 min-h-11 max-h-28 resize-none rounded-lg border border-border-strong bg-surface px-3.5 py-2.5 text-sm text-text placeholder:text-text-subtle read-only:opacity-70"
           />
 
-          <Button
-            type="submit"
-            variant="primary"
-            disabled={!inputText.trim() || sending}
-            aria-label="Send message"
-            className="shrink-0"
-          >
-            {sending ? (
-              <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-            ) : (
+          {sending ? (
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => abortRef.current?.abort()}
+              aria-label="Stop generating response"
+              title="Stop generating response"
+              className="shrink-0"
+            >
+              <Square className="w-4 h-4 fill-current" aria-hidden="true" />
+            </Button>
+          ) : (
+            <Button
+              type="submit"
+              variant="primary"
+              disabled={!inputText.trim()}
+              aria-label="Send message"
+              className="shrink-0"
+            >
               <Send className="w-4 h-4" aria-hidden="true" />
-            )}
-          </Button>
+            </Button>
+          )}
         </div>
       </form>
     </div>

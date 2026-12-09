@@ -4,7 +4,7 @@ import { AlertCircle, Lock, MessageSquare, Send, ShieldCheck } from 'lucide-reac
 import { Badge } from '../components/common/Badge'
 import { Button } from '../components/common/Button'
 import { EmptyState } from '../components/common/EmptyState'
-import { useAuth } from '../contexts/AuthContext'
+import { useAuth } from '../contexts/authContext'
 import { formatTimestamp } from '../services/dashboardService'
 import {
   sendConversationMessage,
@@ -119,7 +119,8 @@ export function Messages() {
   }, [activeConversationId])
 
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
+    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches
+    messagesEndRef.current?.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth' })
   }, [messages.length, activeConversationId])
 
   function getOtherPartyName(conv) {
@@ -291,7 +292,13 @@ export function Messages() {
                   </Badge>
                 </div>
 
-                <div className="flex-1 p-4 sm:p-6 space-y-4 overflow-y-auto max-h-96">
+                <div
+                  role="log"
+                  aria-live="polite"
+                  aria-relevant="additions"
+                  aria-label="Claim messages"
+                  className="flex-1 p-4 sm:p-6 space-y-4 overflow-y-auto max-h-96"
+                >
                   {messagesError ? (
                     <div
                       role="alert"

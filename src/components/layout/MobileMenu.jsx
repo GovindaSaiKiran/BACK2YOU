@@ -1,6 +1,7 @@
-import { useEffect, useRef } from 'react'
+import { useRef } from 'react'
 import { Link } from 'react-router-dom'
 import { X } from 'lucide-react'
+import { useFocusTrap } from '../../hooks/useFocusTrap'
 import { Button } from '../common/Button'
 import { Logo } from '../common/Logo'
 
@@ -13,27 +14,15 @@ export function MobileMenu({
   userLabel,
   onSignOut,
 }) {
+  const drawerRef = useRef(null)
   const closeButtonRef = useRef(null)
 
-  useEffect(() => {
-    if (!isOpen) return
-
-    closeButtonRef.current?.focus()
-
-    function handleKeyDown(event) {
-      if (event.key === 'Escape') {
-        onClose()
-      }
-    }
-
-    document.addEventListener('keydown', handleKeyDown)
-    document.body.style.overflow = 'hidden'
-
-    return () => {
-      document.removeEventListener('keydown', handleKeyDown)
-      document.body.style.overflow = ''
-    }
-  }, [isOpen, onClose])
+  useFocusTrap({
+    isOpen,
+    containerRef: drawerRef,
+    initialFocusRef: closeButtonRef,
+    onClose,
+  })
 
   if (!isOpen) return null
 
@@ -51,7 +40,10 @@ export function MobileMenu({
         aria-hidden="true"
       />
 
-      <div className="fixed inset-y-0 right-0 w-full max-w-xs bg-surface border-l border-border shadow-lg flex flex-col">
+      <div
+        ref={drawerRef}
+        className="fixed inset-y-0 right-0 w-full max-w-xs bg-surface border-l border-border shadow-lg flex flex-col"
+      >
         <div className="flex items-center justify-between px-5 h-16 border-b border-border">
           <Logo onClick={onClose} />
           <button

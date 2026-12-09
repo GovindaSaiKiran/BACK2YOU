@@ -1,9 +1,19 @@
-import { ArrowRight, Calendar, CheckCircle2, HelpCircle, MapPin, Tag } from 'lucide-react'
+import { ArrowRight, Calendar, CheckCheck, CheckCircle2, HelpCircle, MapPin, Tag } from 'lucide-react'
 import { Badge } from '../common/Badge'
 import { Button } from '../common/Button'
+import { makeFallbackImage } from '../../services/itemService'
 
 export function ItemCard({ item }) {
   const isLost = item.status === 'lost'
+  const isResolved = item.status === 'resolved'
+  const badgeTone = isResolved ? 'neutral' : isLost ? 'warning' : 'success'
+  const badgeIcon = isResolved ? CheckCheck : isLost ? HelpCircle : CheckCircle2
+  const badgeLabel = isResolved ? 'Resolved' : isLost ? 'Lost' : 'Found'
+
+  function handleImageError(e) {
+    e.currentTarget.onerror = null
+    e.currentTarget.src = makeFallbackImage(item.category, item.status)
+  }
 
   return (
     <article className="rounded-xl border border-border bg-surface shadow-sm overflow-hidden flex flex-col justify-between hover:border-border-strong transition-colors">
@@ -12,6 +22,7 @@ export function ItemCard({ item }) {
           <img
             src={item.image}
             alt={item.imageAlt}
+            onError={handleImageError}
             className="w-full h-full object-cover"
             loading="lazy"
           />
@@ -20,10 +31,10 @@ export function ItemCard({ item }) {
         <div className="p-5 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <Badge
-              tone={isLost ? 'warning' : 'success'}
-              icon={isLost ? HelpCircle : CheckCircle2}
+              tone={badgeTone}
+              icon={badgeIcon}
             >
-              {isLost ? 'Lost' : 'Found'}
+              {badgeLabel}
             </Badge>
             <Badge tone="neutral" icon={Tag}>
               {item.category}

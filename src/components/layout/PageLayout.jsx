@@ -1,6 +1,10 @@
+import { lazy, Suspense } from 'react'
 import { Navbar } from './Navbar'
 import { Footer } from './Footer'
-import { FloatingAssistant } from '../ai/FloatingAssistant'
+
+const FloatingAssistant = lazy(() =>
+  import('../ai/FloatingAssistant').then((m) => ({ default: m.FloatingAssistant })),
+)
 
 export function PageLayout({ children }) {
   return (
@@ -13,7 +17,9 @@ export function PageLayout({ children }) {
         {children}
       </main>
       <Footer />
-      <FloatingAssistant />
+      <Suspense fallback={null}>
+        <FloatingAssistant />
+      </Suspense>
     </div>
   )
 }

@@ -20,9 +20,9 @@ import { Badge } from '../components/common/Badge'
 import { Button } from '../components/common/Button'
 import { EmptyState } from '../components/common/EmptyState'
 import { Modal } from '../components/common/Modal'
-import { useAuth } from '../contexts/AuthContext'
-import { submitClaim } from '../services/claimService'
-import { fetchItemById, findCandidateMatches } from '../services/itemService'
+import { useAuth } from '../contexts/authContext'
+import { fetchUserClaimForItem, submitClaim } from '../services/claimService'
+import { fetchItemById, findCandidateMatches, makeFallbackImage } from '../services/itemService'
 
 export function ItemDetails() {
   const { id } = useParams()
@@ -46,6 +46,10 @@ export function ItemDetails() {
   const [verificationResponse, setVerificationResponse] = useState('')
   const [claimError, setClaimError] = useState('')
   const [submittingClaim, setSubmittingClaim] = useState(false)
+  const [existingClaimState, setExistingClaimState] = useState({
+    key: null,
+    claim: null,
+  })
 
   const currentKey = `${id}:${user?.uid || 'anon'}:${reloadCount}`
   const loading = loadedState.key !== currentKey
@@ -112,6 +116,37 @@ export function ItemDetails() {
     item?.id && matchesState.itemId === item.id ? matchesState.items : []
   const matchesError =
     item?.id && matchesState.itemId === item.id ? matchesState.error : ''
+
+  const claimLookupKey =
+    item?.id && user?.uid && item.reporterUid !== user.uid
+      ? `${item.id}:${user.uid}`
+      : null
+
+  useEffect(() => {
+    if (!claimLookupKey || !item?.id || !user?.uid) return undefined
+    let cancelled = false
+
+    fetchUserClaimForItem(item.id, user.uid)
+      .then((claim) => {
+        if (!cancelled) {
+          setExistingClaimState({ key: claimLookupKey, claim })
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setExistingClaimState({ key: claimLookupKey, claim: null })
+        }
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [claimLookupKey, item?.id, user?.uid])
+
+  const existingClaim =
+    claimLookupKey && existingClaimState.key === claimLookupKey
+      ? existingClaimState.claim
+      : null
 
   function handleOpenClaimModal() {
     setClaimError('')
@@ -279,6 +314,10 @@ export function ItemDetails() {
             <img
               src={item.image}
               alt={item.imageAlt}
+              onError={(e) => {
+                e.currentTarget.onerror = null
+                e.currentTarget.src = makeFallbackImage(item.category, item.status)
+              }}
               className="w-full h-auto object-cover"
             />
           </div>
@@ -335,6 +374,25 @@ export function ItemDetails() {
                   <ShieldCheck className="w-4 h-4" aria-hidden="true" />
                   Review claims on your reports
                 </Button>
+              ) : existingClaim ? (
+                <>
+                  <Button
+                    to={`/messages?claim=${existingClaim.id}`}
+                    variant="primary"
+                    size="lg"
+                    className="flex-1"
+                  >
+                    <ShieldCheck className="w-4 h-4" aria-hidden="true" />
+                    Open claim chat
+                  </Button>
+                  <Button
+                    to={`/claims?claim=${existingClaim.id}`}
+                    variant="outline"
+                    size="lg"
+                  >
+                    View your active claim
+                  </Button>
+                </>
               ) : isResolved ? (
                 <Button variant="outline" size="lg" disabled className="flex-1">
                   <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
@@ -532,6 +590,12 @@ export function ItemDetails() {
                 id="verification-response"
                 rows={4}
                 required
+                aria-invalid={Boolean(claimError)}
+                aria-describedby={
+                  claimError
+                    ? 'verification-response-error verification-response-hint'
+                    : 'verification-response-hint'
+                }
                 value={verificationResponse}
                 onChange={(e) => setVerificationResponse(e.target.value)}
                 placeholder={
@@ -542,13 +606,14 @@ export function ItemDetails() {
                 disabled={submittingClaim}
                 className="w-full rounded-lg border border-border-strong bg-surface px-3.5 py-2.5 text-sm text-text placeholder:text-text-subtle focus-visible:outline-primary"
               />
-              <p className="text-xs text-text-subtle">
+              <p id="verification-response-hint" className="text-xs text-text-subtle">
                 Minimum 10 characters. Keep sensitive details concise and accurate.
               </p>
             </div>
 
             {claimError ? (
               <div
+                id="verification-response-error"
                 role="alert"
                 className="rounded-lg border border-danger/30 bg-danger-soft/60 px-3.5 py-2.5 text-xs font-medium text-danger"
               >

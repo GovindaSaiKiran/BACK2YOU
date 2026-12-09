@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom'
 import { LogOut, Menu } from 'lucide-react'
-import { useAuth } from '../../contexts/AuthContext'
+import { useAuth } from '../../contexts/authContext'
 import { Button } from '../common/Button'
 import { Logo } from '../common/Logo'
 import { ThemeToggle } from '../common/ThemeToggle'
@@ -31,7 +31,8 @@ export function Navbar() {
       const target = document.getElementById(sectionId)
       if (target) {
         event.preventDefault()
-        target.scrollIntoView({ behavior: 'smooth' })
+        const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches
+        target.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth' })
       }
     }
   }

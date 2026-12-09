@@ -1,21 +1,38 @@
+import { lazy, Suspense } from 'react'
 import { MotionConfig } from 'framer-motion'
 import { BrowserRouter, Route, Routes } from 'react-router-dom'
 import { ThemeProvider } from './hooks/useTheme'
-import { AuthProvider } from './contexts/AuthContext'
+import { AuthProvider } from './contexts/AuthContext.jsx'
 import { ProtectedRoute } from './components/auth/ProtectedRoute'
 import { PageLayout } from './components/layout/PageLayout'
+import { LoadingState } from './components/common/LoadingState'
 import { Home } from './pages/Home'
-import { Explore } from './pages/Explore'
-import { ItemDetails } from './pages/ItemDetails'
-import { ReportItem } from './pages/ReportItem'
-import { Login } from './pages/Login'
-import { Signup } from './pages/Signup'
-import { Dashboard } from './pages/Dashboard'
-import { Claims } from './pages/Claims'
-import { Messages } from './pages/Messages'
-import { AIAssistant } from './pages/AIAssistant'
-import { PlaceholderPage } from './pages/PlaceholderPage'
-import { NotFound } from './pages/NotFound'
+
+const Explore = lazy(() => import('./pages/Explore').then((m) => ({ default: m.Explore })))
+const ItemDetails = lazy(() =>
+  import('./pages/ItemDetails').then((m) => ({ default: m.ItemDetails })),
+)
+const ReportItem = lazy(() =>
+  import('./pages/ReportItem').then((m) => ({ default: m.ReportItem })),
+)
+const Login = lazy(() => import('./pages/Login').then((m) => ({ default: m.Login })))
+const Signup = lazy(() => import('./pages/Signup').then((m) => ({ default: m.Signup })))
+const AIAssistant = lazy(() =>
+  import('./pages/AIAssistant').then((m) => ({ default: m.AIAssistant })),
+)
+const Dashboard = lazy(() =>
+  import('./pages/Dashboard').then((m) => ({ default: m.Dashboard })),
+)
+const Claims = lazy(() => import('./pages/Claims').then((m) => ({ default: m.Claims })))
+const Messages = lazy(() =>
+  import('./pages/Messages').then((m) => ({ default: m.Messages })),
+)
+const PlaceholderPage = lazy(() =>
+  import('./pages/PlaceholderPage').then((m) => ({ default: m.PlaceholderPage })),
+)
+const NotFound = lazy(() =>
+  import('./pages/NotFound').then((m) => ({ default: m.NotFound })),
+)
 
 export default function App() {
   return (
@@ -24,7 +41,14 @@ export default function App() {
         <MotionConfig reducedMotion="user">
           <BrowserRouter>
             <PageLayout>
-              <Routes>
+              <Suspense
+                fallback={
+                  <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
+                    <LoadingState count={3} />
+                  </div>
+                }
+              >
+                <Routes>
                 <Route path="/" element={<Home />} />
                 <Route path="/explore" element={<Explore />} />
                 <Route path="/item/:id" element={<ItemDetails />} />
@@ -78,6 +102,7 @@ export default function App() {
               />
               <Route path="*" element={<NotFound />} />
             </Routes>
+              </Suspense>
             </PageLayout>
           </BrowserRouter>
         </MotionConfig>

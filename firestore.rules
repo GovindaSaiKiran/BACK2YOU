@@ -51,7 +51,23 @@ service cloud.firestore {
       }
 
       match /pendingActions/{actionId} {
-        allow read, write: if isOwner(uid);
+        allow read: if isOwner(uid);
+
+        allow create: if isOwner(uid)
+          && request.resource.data.uid == request.auth.uid
+          && request.resource.data.status == "pending";
+
+        allow update: if isOwner(uid)
+          && resource.data.uid == request.auth.uid
+          && request.resource.data.uid == resource.data.uid
+          && (
+            (resource.data.status == "pending"
+              && request.resource.data.status in ["executing", "cancelled"])
+            || (resource.data.status == "executing"
+              && request.resource.data.status in ["executed", "pending"])
+          );
+
+        allow delete: if false;
       }
     }
 
@@ -62,11 +78,25 @@ service cloud.firestore {
       allow read: if true;
 
       allow create: if isSignedIn()
-        && request.resource.data.reporterUid == request.auth.uid;
+        && request.resource.data.reporterUid == request.auth.uid
+        && request.resource.data.status in ["lost", "found"]
+        && request.resource.data.title is string
+        && request.resource.data.title.trim().size() >= 3
+        && request.resource.data.title.size() <= 120
+        && request.resource.data.description is string
+        && request.resource.data.description.trim().size() >= 10
+        && request.resource.data.description.size() <= 2000;
 
       allow update: if isSignedIn()
         && resource.data.reporterUid == request.auth.uid
-        && request.resource.data.reporterUid == resource.data.reporterUid;
+        && request.resource.data.reporterUid == resource.data.reporterUid
+        && request.resource.data.status in ["lost", "found", "resolved"]
+        && request.resource.data.title is string
+        && request.resource.data.title.trim().size() >= 3
+        && request.resource.data.title.size() <= 120
+        && request.resource.data.description is string
+        && request.resource.data.description.trim().size() >= 10
+        && request.resource.data.description.size() <= 2000;
 
       allow delete: if isSignedIn()
         && resource.data.reporterUid == request.auth.uid;
@@ -113,7 +143,15 @@ service cloud.firestore {
         && request.resource.data.ownerOrFinderUid is string
         && request.resource.data.ownerOrFinderUid.size() > 0
         && request.resource.data.claimantUid != request.resource.data.ownerOrFinderUid
-        && request.resource.data.status == "pending";
+        && request.resource.data.status == "pending"
+        && request.resource.data.itemId is string
+        && request.resource.data.itemId.size() > 0
+        && exists(/databases/$(database)/documents/items/$(request.resource.data.itemId))
+        && get(/databases/$(database)/documents/items/$(request.resource.data.itemId)).data.reporterUid == request.resource.data.ownerOrFinderUid
+        && get(/databases/$(database)/documents/items/$(request.resource.data.itemId)).data.status != "resolved"
+        && request.resource.data.verificationResponse is string
+        && request.resource.data.verificationResponse.trim().size() >= 10
+        && request.resource.data.verificationResponse.size() <= 1000;
 
       allow update: if isSignedIn()
         && (
@@ -122,6 +160,10 @@ service cloud.firestore {
             && request.resource.data.claimantUid == resource.data.claimantUid
             && request.resource.data.ownerOrFinderUid == resource.data.ownerOrFinderUid
             && request.resource.data.itemId == resource.data.itemId
+            && request.resource.data.status in ["pending", "verified", "rejected", "returned"]
+            && request.resource.data.recoveryStep is int
+            && request.resource.data.recoveryStep >= 1
+            && request.resource.data.recoveryStep <= 4
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
               "status",
               "recoveryStep",
@@ -143,19 +185,6 @@ service cloud.firestore {
         );
 
       allow delete: if false;
-
-      // Private AI assistant conversations & confirmation actions per user
-      match /conversations/{conversationId} {
-        allow read, write: if isOwner(uid);
-
-        match /messages/{messageId} {
-          allow read, write: if isOwner(uid);
-        }
-      }
-
-      match /pendingActions/{actionId} {
-        allow read, write: if isOwner(uid);
-      }
     }
 
     // Claim-linked conversations:
@@ -170,7 +199,12 @@ service cloud.firestore {
         && request.resource.data.participantUids is list
         && request.resource.data.participantUids.size() == 2
         && request.auth.uid in request.resource.data.participantUids
-        && request.resource.data.participantUids[0] != request.resource.data.participantUids[1];
+        && request.resource.data.participantUids[0] != request.resource.data.participantUids[1]
+        && request.resource.data.claimId is string
+        && request.resource.data.claimId.size() > 0
+        && exists(/databases/$(database)/documents/claims/$(request.resource.data.claimId))
+        && get(/databases/$(database)/documents/claims/$(request.resource.data.claimId)).data.claimantUid in request.resource.data.participantUids
+        && get(/databases/$(database)/documents/claims/$(request.resource.data.claimId)).data.ownerOrFinderUid in request.resource.data.participantUids;
 
       allow update: if isSignedIn()
         && request.auth.uid in resource.data.participantUids
@@ -213,7 +247,14 @@ service cloud.firestore {
       allow create: if isSignedIn()
         && request.resource.data.recipientUid is string
         && request.resource.data.recipientUid.size() > 0
-        && (!("read" in request.resource.data) || request.resource.data.read == false);
+        && (!("read" in request.resource.data) || request.resource.data.read == false)
+        && request.resource.data.type in ["match", "claim", "message", "reminder"]
+        && request.resource.data.title is string
+        && request.resource.data.title.trim().size() > 0
+        && request.resource.data.title.size() <= 150
+        && request.resource.data.body is string
+        && request.resource.data.body.trim().size() > 0
+        && request.resource.data.body.size() <= 500;
 
       allow update: if isSignedIn()
         && resource.data.recipientUid == request.auth.uid

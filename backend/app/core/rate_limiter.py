@@ -20,11 +20,26 @@ class SlidingWindowRateLimiter:
         self.window_seconds = window_seconds
         self._buckets: dict[str, deque[float]] = defaultdict(deque)
         self._lock = threading.Lock()
+        self._last_prune: float = time.monotonic()
+
+    def _prune_expired_locked(self, cutoff: float, now: float) -> None:
+        if now - self._last_prune < self.window_seconds and len(self._buckets) < 512:
+            return
+        stale_keys = []
+        for key, bucket in self._buckets.items():
+            while bucket and bucket[0] < cutoff:
+                bucket.popleft()
+            if not bucket:
+                stale_keys.append(key)
+        for key in stale_keys:
+            del self._buckets[key]
+        self._last_prune = now
 
     def check(self, subject_key: str) -> None:
         now = time.monotonic()
         cutoff = now - self.window_seconds
         with self._lock:
+            self._prune_expired_locked(cutoff, now)
             bucket = self._buckets[subject_key]
             while bucket and bucket[0] < cutoff:
                 bucket.popleft()

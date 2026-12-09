@@ -44,4 +44,10 @@ const auth = app ? getAuth(app) : null
 const db = app ? getFirestore(app) : null
 const storage = app ? getStorage(app) : null
 
+export function ensureFirestoreReady() {
+  if (!isFirebaseConfigured || !db) {
+    throw new Error(firebaseConfigError || 'Firebase Firestore is not configured.')
+  }
+}
+
 export { app, auth, db, storage }

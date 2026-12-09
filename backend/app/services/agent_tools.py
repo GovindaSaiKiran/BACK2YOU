@@ -11,7 +11,9 @@ Every tool has:
 from __future__ import annotations
 
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 from google.genai import types
@@ -21,6 +23,50 @@ from ..core.firebase_admin import AuthenticatedUser
 from ..core.firestore_client import FirestoreGateway, FirestoreGatewayError, SERVER_TIMESTAMP
 from ..core.rate_limiter import usage_tracker
 from .gemini_service import GeminiService, GeminiServiceError
+
+PENDING_ACTION_TTL_MINUTES = 15
+
+_STOP_WORDS = {
+    "the",
+    "and",
+    "for",
+    "with",
+    "near",
+    "from",
+    "that",
+    "this",
+    "have",
+    "has",
+    "was",
+    "were",
+    "are",
+    "lost",
+    "found",
+    "item",
+    "left",
+    "inside",
+    "around",
+    "not",
+    "but",
+    "you",
+    "your",
+    "its",
+    "one",
+    "two",
+    "any",
+    "all",
+}
+
+_LOCATION_STOP_WORDS = {
+    "the",
+    "and",
+    "for",
+    "near",
+    "around",
+    "campus",
+    "area",
+    "spot",
+}
 
 VALID_CATEGORIES = (
     "Electronics",
@@ -63,6 +109,7 @@ class CreateReportInput(BaseModel):
     location: str = Field(min_length=2, max_length=100)
     location_detail: str = Field(default="", max_length=150)
     private_hint: str = Field(default="", max_length=400)
+    reported_at: Optional[str] = Field(default=None, max_length=64)
 
 
 class UpdateItemReportInput(BaseModel):
@@ -105,17 +152,25 @@ class ToolContext:
             self.pending_actions = []
 
 
+def _wrap_untrusted(value: Any, tag: str = "untrusted_item_data") -> str:
+    text = str(value or "").replace("<", "").replace(">", "").strip()
+    if not text:
+        return ""
+    return f"<{tag}>{text}</{tag}>"
+
+
 def _sanitize_public_item(doc: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": doc.get("id", ""),
-        "title": doc.get("title", "Untitled"),
+        "title": _wrap_untrusted(doc.get("title", "Untitled")),
         "status": doc.get("status", "lost"),
         "category": doc.get("category", ""),
-        "location": doc.get("location", ""),
-        "locationDetail": doc.get("locationDetail", ""),
-        "description": doc.get("description", ""),
-        "reporterAlias": doc.get("reporterAlias", "Campus Member"),
+        "location": _wrap_untrusted(doc.get("location", "")),
+        "locationDetail": _wrap_untrusted(doc.get("locationDetail", "")),
+        "description": _wrap_untrusted(doc.get("description", "")),
+        "reporterAlias": _wrap_untrusted(doc.get("reporterAlias", "Campus Member")),
         "createdAt": doc.get("createdAt"),
+        "reportedAt": doc.get("reportedAt"),
     }
 
 
@@ -129,9 +184,9 @@ def _sanitize_claim(doc: dict[str, Any], uid: str) -> dict[str, Any]:
     return {
         "id": doc.get("id", ""),
         "itemId": doc.get("itemId", ""),
-        "itemTitle": doc.get("itemTitle", ""),
+        "itemTitle": _wrap_untrusted(doc.get("itemTitle", "")),
         "direction": direction,
-        "otherParty": other_party,
+        "otherParty": _wrap_untrusted(other_party),
         "status": doc.get("status", "pending"),
         "recoveryStep": doc.get("recoveryStep", 1),
         "conversationId": doc.get("conversationId"),
@@ -156,8 +211,55 @@ def _tokenize(text: str) -> set[str]:
     return {
         w
         for w in "".join(c.lower() if c.isalnum() else " " for c in (text or "")).split()
-        if len(w) >= 3
+        if len(w) >= 3 and w not in _STOP_WORDS
     }
+
+
+def _tokenize_location(text: str) -> set[str]:
+    return {
+        w
+        for w in "".join(c.lower() if c.isalnum() else " " for c in (text or "")).split()
+        if len(w) >= 3 and w not in _LOCATION_STOP_WORDS
+    }
+
+
+def _score_location_match(
+    loc_a: str, detail_a: str, loc_b: str, detail_b: str
+) -> tuple[int, str, str]:
+    norm_a = str(loc_a or "").strip().lower()
+    norm_b = str(loc_b or "").strip().lower()
+    if not norm_a or not norm_b:
+        return 0, "none", ""
+
+    label = str(loc_b or loc_a or "").strip()
+    if norm_a == norm_b:
+        return 30, "exact", label
+    if norm_a in norm_b or norm_b in norm_a:
+        return 22, "partial", label
+
+    tokens_a = _tokenize_location(f"{loc_a} {detail_a}")
+    tokens_b = _tokenize_location(f"{loc_b} {detail_b}")
+    overlap = tokens_a & tokens_b
+    if overlap:
+        return min(20, len(overlap) * 10), "nearby", label
+    return 0, "none", ""
+
+
+def _parse_timestamp(value: Any) -> Optional[datetime]:
+    if not value:
+        return None
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    if isinstance(value, str):
+        raw = value.strip()
+        if raw.endswith("Z"):
+            raw = raw[:-1] + "+00:00"
+        try:
+            dt = datetime.fromisoformat(raw)
+            return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+        except ValueError:
+            return None
+    return None
 
 
 def _normalize_category(raw: str) -> str:
@@ -179,7 +281,11 @@ def _tool_search_public_items(ctx: ToolContext, args: dict[str, Any]) -> dict[st
 
     matched = []
     for doc in items:
-        if parsed.status != "all" and doc.get("status") != parsed.status:
+        item_status = doc.get("status")
+        if parsed.status == "all":
+            if item_status == "resolved":
+                continue
+        elif item_status != parsed.status:
             continue
         if cat_filter != "all" and str(doc.get("category", "")).lower() != cat_filter:
             continue
@@ -243,19 +349,28 @@ def _tool_get_my_matches(ctx: ToolContext, _args: dict[str, Any]) -> dict[str, A
     if auth_err:
         return auth_err
     uid = ctx.user.uid
-    my_items = ctx.firestore.query_collection(
-        "items",
-        filters=[("reporterUid", "==", uid)],
-        order_by_field="createdAt",
-        descending=True,
-        limit_count=20,
-    )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        my_future = pool.submit(
+            ctx.firestore.query_collection,
+            "items",
+            filters=[("reporterUid", "==", uid)],
+            order_by_field="createdAt",
+            descending=True,
+            limit_count=20,
+        )
+        public_future = pool.submit(
+            ctx.firestore.query_collection,
+            "items",
+            order_by_field="createdAt",
+            descending=True,
+            limit_count=50,
+        )
+        my_items = my_future.result()
+        public_items = public_future.result()
+
     if not my_items:
         return {"ok": True, "count": 0, "matches": []}
-
-    public_items = ctx.firestore.query_collection(
-        "items", order_by_field="createdAt", descending=True, limit_count=50
-    )
 
     candidates = []
     seen = set()
@@ -263,49 +378,93 @@ def _tool_get_my_matches(ctx: ToolContext, _args: dict[str, Any]) -> dict[str, A
         if mine.get("status") not in ("lost", "found"):
             continue
         target_status = "found" if mine.get("status") == "lost" else "lost"
-        my_tokens = _tokenize(f"{mine.get('title', '')} {mine.get('description', '')}")
+        my_tokens = _tokenize(
+            f"{mine.get('title', '')} {mine.get('description', '')} {mine.get('locationDetail', '')}"
+        )
+        mine_dt = _parse_timestamp(mine.get("reportedAt")) or _parse_timestamp(
+            mine.get("createdAt")
+        )
 
         for other in public_items:
             if other.get("id") == mine.get("id") or other.get("reporterUid") == uid:
                 continue
             if other.get("status") != target_status:
                 continue
-            if other.get("category") != mine.get("category"):
-                continue
-
-            other_tokens = _tokenize(
-                f"{other.get('title', '')} {other.get('description', '')}"
-            )
-            shared = sorted(my_tokens & other_tokens)
-            same_loc = (
-                mine.get("location", "").strip().lower()
-                == other.get("location", "").strip().lower()
-            )
-            if not same_loc and not shared:
-                continue
 
             pair = f"{mine['id']}__{other['id']}"
             if pair in seen:
                 continue
+
+            score = 0
+            reasons: list[str] = []
+
+            same_cat = (
+                str(other.get("category", "")).strip().lower()
+                == str(mine.get("category", "")).strip().lower()
+            )
+            if same_cat and mine.get("category"):
+                score += 40
+                reasons.append(f"Same category ({mine.get('category')})")
+
+            loc_score, loc_type, loc_label = _score_location_match(
+                mine.get("location", ""),
+                mine.get("locationDetail", ""),
+                other.get("location", ""),
+                other.get("locationDetail", ""),
+            )
+            if loc_score > 0:
+                score += loc_score
+                reasons.append(
+                    f"Same location ({loc_label})"
+                    if loc_type == "exact"
+                    else f"Nearby location ({loc_label})"
+                )
+
+            other_tokens = _tokenize(
+                f"{other.get('title', '')} {other.get('description', '')} {other.get('locationDetail', '')}"
+            )
+            shared = sorted(my_tokens & other_tokens)
+            if shared:
+                score += min(40, len(shared) * 10)
+                reasons.append(f"Matching keywords ({', '.join(shared[:4])})")
+
+            other_dt = _parse_timestamp(other.get("reportedAt")) or _parse_timestamp(
+                other.get("createdAt")
+            )
+            if mine_dt and other_dt:
+                diff_hours = abs((mine_dt - other_dt).total_seconds()) / 3600.0
+                if diff_hours <= 24:
+                    score += 20
+                    reasons.append("Reported within 24 hours")
+                elif diff_hours <= 72:
+                    score += 15
+                    reasons.append("Reported within 3 days")
+                elif diff_hours <= 168:
+                    score += 10
+                    reasons.append("Reported within 7 days")
+
+            if not same_cat:
+                if not ((loc_score > 0 and shared) or len(shared) >= 2):
+                    continue
+
+            if score < 30:
+                continue
+
             seen.add(pair)
             candidates.append(
                 {
                     "myItemId": mine["id"],
-                    "myItemTitle": mine.get("title", ""),
+                    "myItemTitle": _wrap_untrusted(mine.get("title", "")),
                     "myItemStatus": mine.get("status", ""),
                     "candidateItem": _sanitize_public_item(other),
-                    "reason": (
-                        f"Same category ({mine.get('category')})"
-                        + (f", same location ({other.get('location')})" if same_loc else "")
-                        + (
-                            f", matching keywords ({', '.join(shared[:4])})"
-                            if shared
-                            else ""
-                        )
-                    ),
+                    "score": score,
+                    "reason": " · ".join(reasons),
                 }
             )
-    return {"ok": True, "count": len(candidates[:6]), "matches": candidates[:6]}
+
+    candidates.sort(key=lambda item: item["score"], reverse=True)
+    top_candidates = candidates[:6]
+    return {"ok": True, "count": len(top_candidates), "matches": top_candidates}
 
 
 def _tool_get_my_claims(ctx: ToolContext, _args: dict[str, Any]) -> dict[str, Any]:
@@ -313,20 +472,25 @@ def _tool_get_my_claims(ctx: ToolContext, _args: dict[str, Any]) -> dict[str, An
     if auth_err:
         return auth_err
     uid = ctx.user.uid
-    submitted = ctx.firestore.query_collection(
-        "claims",
-        filters=[("claimantUid", "==", uid)],
-        order_by_field="createdAt",
-        descending=True,
-        limit_count=20,
-    )
-    received = ctx.firestore.query_collection(
-        "claims",
-        filters=[("ownerOrFinderUid", "==", uid)],
-        order_by_field="createdAt",
-        descending=True,
-        limit_count=20,
-    )
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        sub_future = pool.submit(
+            ctx.firestore.query_collection,
+            "claims",
+            filters=[("claimantUid", "==", uid)],
+            order_by_field="createdAt",
+            descending=True,
+            limit_count=20,
+        )
+        rec_future = pool.submit(
+            ctx.firestore.query_collection,
+            "claims",
+            filters=[("ownerOrFinderUid", "==", uid)],
+            order_by_field="createdAt",
+            descending=True,
+            limit_count=20,
+        )
+        submitted = sub_future.result()
+        received = rec_future.result()
     claims = [_sanitize_claim(c, uid) for c in submitted] + [
         _sanitize_claim(c, uid) for c in received
     ]
@@ -371,6 +535,7 @@ def _queue_pending_action(
     payload: dict[str, Any],
 ) -> dict[str, Any]:
     action_id = uuid.uuid4().hex[:16]
+    expires_at = datetime.now(timezone.utc) + timedelta(minutes=PENDING_ACTION_TTL_MINUTES)
     record = {
         "id": action_id,
         "uid": ctx.user.uid,
@@ -380,6 +545,7 @@ def _queue_pending_action(
         "payload": payload,
         "status": "pending",
         "createdAt": SERVER_TIMESTAMP,
+        "expiresAt": expires_at,
     }
     ctx.firestore.set_document(
         f"users/{ctx.user.uid}/pendingActions/{action_id}", record
@@ -418,6 +584,7 @@ def _tool_create_lost_report(ctx: ToolContext, args: dict[str, Any]) -> dict[str
         "location": parsed.location.strip(),
         "locationDetail": parsed.location_detail.strip(),
         "privateHint": parsed.private_hint.strip(),
+        "reportedAt": parsed.reported_at.strip() if parsed.reported_at else None,
     }
     summary = (
         f"Create Lost Report: '{payload['title']}' ({category}) at "
@@ -447,6 +614,7 @@ def _tool_create_found_report(ctx: ToolContext, args: dict[str, Any]) -> dict[st
         "location": parsed.location.strip(),
         "locationDetail": parsed.location_detail.strip(),
         "privateHint": parsed.private_hint.strip(),
+        "reportedAt": parsed.reported_at.strip() if parsed.reported_at else None,
     }
     summary = (
         f"Create Found Report: '{payload['title']}' ({category}) at "
@@ -630,6 +798,10 @@ def get_gemini_tools() -> list[types.Tool]:
                     "location": {"type": "string"},
                     "location_detail": {"type": "string"},
                     "private_hint": {"type": "string"},
+                    "reported_at": {
+                        "type": "string",
+                        "description": "Optional ISO-8601 date/time when the item was lost",
+                    },
                 },
                 "required": ["title", "category", "description", "location"],
             },
@@ -648,6 +820,10 @@ def get_gemini_tools() -> list[types.Tool]:
                     "location": {"type": "string"},
                     "location_detail": {"type": "string"},
                     "private_hint": {"type": "string"},
+                    "reported_at": {
+                        "type": "string",
+                        "description": "Optional ISO-8601 date/time when the item was found",
+                    },
                 },
                 "required": ["title", "category", "description", "location"],
             },
@@ -728,20 +904,58 @@ def execute_tool_call(
         return {"ok": False, "error": f"Tool execution error: {exc}"}
 
 
-def execute_confirmed_pending_action(
-    *,
-    action_id: str,
-    user: AuthenticatedUser,
-    firestore: FirestoreGateway,
+def _claim_pending_action_atomically(
+    firestore: FirestoreGateway, doc_path: str, uid: str
 ) -> dict[str, Any]:
-    """Verify and execute a previously prepared pending action for the authenticated user."""
-    doc_path = f"users/{user.uid}/pendingActions/{action_id}"
+    """Read, validate TTL/ownership, and transition pending -> executing atomically when possible."""
+    admin_db = getattr(firestore, "_admin_db", None)
+    if getattr(firestore, "_use_admin", False) and admin_db is not None:
+        from firebase_admin import firestore as admin_fs
+
+        doc_ref = admin_db.document(doc_path)
+
+        @admin_fs.transactional
+        def _txn(transaction: Any) -> dict[str, Any]:
+            snap = doc_ref.get(transaction=transaction)
+            if not snap.exists:
+                raise FirestoreGatewayError(
+                    "Pending action not found or expired.", status_code=404
+                )
+            data = snap.to_dict() or {}
+            data["id"] = snap.id
+            if data.get("uid") != uid:
+                raise FirestoreGatewayError(
+                    "Forbidden: you cannot execute another user's pending action.",
+                    status_code=403,
+                )
+            if data.get("status") != "pending":
+                raise FirestoreGatewayError(
+                    f"Pending action was already {data.get('status')}.", status_code=409
+                )
+            expires_dt = _parse_timestamp(data.get("expiresAt"))
+            if expires_dt and datetime.now(timezone.utc) > expires_dt:
+                transaction.update(
+                    doc_ref,
+                    {"status": "expired", "expiredAt": admin_fs.SERVER_TIMESTAMP},
+                )
+                raise FirestoreGatewayError(
+                    "Pending action has expired. Please ask the assistant to prepare it again.",
+                    status_code=410,
+                )
+            transaction.update(
+                doc_ref,
+                {"status": "executing", "executingAt": admin_fs.SERVER_TIMESTAMP},
+            )
+            return data
+
+        return _txn(admin_db.transaction())
+
     record = firestore.get_document(doc_path)
     if not record:
         raise FirestoreGatewayError(
             "Pending action not found or expired.", status_code=404
         )
-    if record.get("uid") != user.uid:
+    if record.get("uid") != uid:
         raise FirestoreGatewayError(
             "Forbidden: you cannot execute another user's pending action.",
             status_code=403,
@@ -750,26 +964,70 @@ def execute_confirmed_pending_action(
         raise FirestoreGatewayError(
             f"Pending action was already {record.get('status')}.", status_code=409
         )
+    expires_dt = _parse_timestamp(record.get("expiresAt"))
+    if expires_dt and datetime.now(timezone.utc) > expires_dt:
+        firestore.update_document(
+            doc_path, {"status": "expired", "expiredAt": SERVER_TIMESTAMP}
+        )
+        raise FirestoreGatewayError(
+            "Pending action has expired. Please ask the assistant to prepare it again.",
+            status_code=410,
+        )
+    firestore.update_document(
+        doc_path, {"status": "executing", "executingAt": SERVER_TIMESTAMP}
+    )
+    return record
+
+
+def execute_confirmed_pending_action(
+    *,
+    action_id: str,
+    user: AuthenticatedUser,
+    firestore: FirestoreGateway,
+) -> dict[str, Any]:
+    """Verify and execute a previously prepared pending action for the authenticated user."""
+    doc_path = f"users/{user.uid}/pendingActions/{action_id}"
+    record = _claim_pending_action_atomically(firestore, doc_path, user.uid)
 
     action_type = record.get("actionType")
     payload = record.get("payload") or {}
     result: dict[str, Any] = {}
 
     if action_type in ("create_lost_report", "create_found_report"):
+        try:
+            validated = CreateReportInput(
+                title=payload.get("title", ""),
+                category=payload.get("category", ""),
+                description=payload.get("description", ""),
+                location=payload.get("location", ""),
+                location_detail=payload.get("locationDetail", ""),
+                private_hint=payload.get("privateHint", ""),
+                reported_at=payload.get("reportedAt"),
+            )
+        except ValidationError as exc:
+            raise FirestoreGatewayError(
+                f"Invalid pending report payload: {exc.errors()[0]['msg']}",
+                status_code=400,
+            ) from exc
+
         reporter_alias = user.display_name or user.email.split("@")[0] or "Campus Member"
-        private_hint = str(payload.get("privateHint") or "").strip()
+        private_hint = validated.private_hint.strip()
+        reported_at_dt = _parse_timestamp(validated.reported_at)
+        reported_at_val: Any = reported_at_dt if reported_at_dt else SERVER_TIMESTAMP
+        category = _normalize_category(validated.category)
+
         created = firestore.add_document(
             "items",
             {
                 "reporterUid": user.uid,
                 "reporterAlias": reporter_alias,
                 "status": "lost" if action_type == "create_lost_report" else "found",
-                "title": payload["title"],
-                "category": payload["category"],
-                "description": payload["description"],
-                "location": payload["location"],
-                "locationDetail": payload.get("locationDetail", ""),
-                "reportedAt": SERVER_TIMESTAMP,
+                "title": validated.title.strip(),
+                "category": category,
+                "description": validated.description.strip(),
+                "location": validated.location.strip(),
+                "locationDetail": validated.location_detail.strip(),
+                "reportedAt": reported_at_val,
                 "imageUrl": None,
                 "hasPrivateVerification": bool(private_hint),
                 "aiAttributes": None,
@@ -786,21 +1044,49 @@ def execute_confirmed_pending_action(
         result = {
             "actionType": action_type,
             "itemId": item_id,
-            "title": payload["title"],
+            "title": validated.title.strip(),
             "url": f"/item/{item_id}",
-            "message": f"Report '{payload['title']}' created successfully (ID: {item_id}).",
+            "message": f"Report '{validated.title.strip()}' created successfully (ID: {item_id}).",
         }
 
     elif action_type == "update_item_report":
-        item_id = payload["itemId"]
+        raw_updates = payload.get("updates")
+        if not isinstance(raw_updates, dict) or not raw_updates:
+            raise FirestoreGatewayError("Invalid pending update payload.", status_code=400)
+        try:
+            validated_update = UpdateItemReportInput(
+                item_id=payload.get("itemId", ""),
+                title=raw_updates.get("title"),
+                description=raw_updates.get("description"),
+                location=raw_updates.get("location"),
+                location_detail=raw_updates.get("locationDetail"),
+                status=raw_updates.get("status"),
+            )
+        except ValidationError as exc:
+            raise FirestoreGatewayError(
+                f"Invalid pending update payload: {exc.errors()[0]['msg']}",
+                status_code=400,
+            ) from exc
+
+        item_id = validated_update.item_id
         existing = firestore.get_document(f"items/{item_id}")
         if not existing or existing.get("reporterUid") != user.uid:
             raise FirestoreGatewayError(
                 "Permission denied: you can only update your own item reports.",
                 status_code=403,
             )
-        updates = dict(payload["updates"])
-        updates["updatedAt"] = SERVER_TIMESTAMP
+        updates: dict[str, Any] = {"updatedAt": SERVER_TIMESTAMP}
+        if validated_update.title is not None:
+            updates["title"] = validated_update.title.strip()
+        if validated_update.description is not None:
+            updates["description"] = validated_update.description.strip()
+        if validated_update.location is not None:
+            updates["location"] = validated_update.location.strip()
+        if validated_update.location_detail is not None:
+            updates["locationDetail"] = validated_update.location_detail.strip()
+        if validated_update.status is not None:
+            updates["status"] = validated_update.status
+
         firestore.update_document(f"items/{item_id}", updates)
         result = {
             "actionType": action_type,
@@ -810,14 +1096,27 @@ def execute_confirmed_pending_action(
         }
 
     elif action_type == "create_notification":
+        try:
+            validated_notif = CreateNotificationInput(
+                title=payload.get("title", ""),
+                body=payload.get("body", ""),
+                type=payload.get("type", "match"),
+                related_id=payload.get("relatedId", ""),
+            )
+        except ValidationError as exc:
+            raise FirestoreGatewayError(
+                f"Invalid pending notification payload: {exc.errors()[0]['msg']}",
+                status_code=400,
+            ) from exc
+
         created = firestore.add_document(
             "notifications",
             {
                 "recipientUid": user.uid,
-                "type": payload.get("type", "match"),
-                "title": payload["title"],
-                "body": payload["body"],
-                "relatedId": payload.get("relatedId", ""),
+                "type": validated_notif.type,
+                "title": validated_notif.title.strip(),
+                "body": validated_notif.body.strip(),
+                "relatedId": validated_notif.related_id.strip(),
                 "read": False,
                 "createdAt": SERVER_TIMESTAMP,
             },

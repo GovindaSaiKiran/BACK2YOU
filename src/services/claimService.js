@@ -3,13 +3,15 @@ import {
   collection,
   doc,
   getDocs,
+  limit,
   orderBy,
   query,
   serverTimestamp,
   updateDoc,
   where,
 } from 'firebase/firestore'
-import { db, firebaseConfigError, isFirebaseConfigured } from '../lib/firebase'
+import { db, ensureFirestoreReady } from '../lib/firebase'
+import { toMillis } from '../utils/dateUtils'
 
 export const RECOVERY_STEPS = [
   'Claim submitted',
@@ -23,20 +25,6 @@ export const CLAIM_STATUS_LABELS = {
   verified: 'Verified',
   rejected: 'Rejected',
   returned: 'Returned',
-}
-
-function ensureFirestoreReady() {
-  if (!isFirebaseConfigured || !db) {
-    throw new Error(firebaseConfigError || 'Firebase Firestore is not configured.')
-  }
-}
-
-function toMillis(timestamp) {
-  if (!timestamp) return 0
-  if (typeof timestamp.toMillis === 'function') return timestamp.toMillis()
-  if (typeof timestamp.toDate === 'function') return timestamp.toDate().getTime()
-  const parsed = new Date(timestamp).getTime()
-  return Number.isNaN(parsed) ? 0 : parsed
 }
 
 function normalizeClaimDoc(docSnap, direction) {
@@ -54,8 +42,28 @@ function normalizeClaimDoc(docSnap, direction) {
     statusLabel: CLAIM_STATUS_LABELS[data.status] || data.status || 'Pending verification',
     recoveryStep: typeof data.recoveryStep === 'number' ? data.recoveryStep : 1,
     recoverySteps: RECOVERY_STEPS,
-    createdAtMs: toMillis(data.createdAt),
+    createdAtMs: toMillis(data.createdAt) ?? 0,
   }
+}
+
+export async function fetchUserClaimForItem(itemId, uid) {
+  ensureFirestoreReady()
+  if (!itemId || !uid) return null
+
+  const existingQuery = query(
+    collection(db, 'claims'),
+    where('claimantUid', '==', uid),
+    where('itemId', '==', itemId),
+    limit(10),
+  )
+  const snap = await getDocs(existingQuery)
+  const claims = snap.docs
+    .map((d) => normalizeClaimDoc(d, 'submitted'))
+    .sort((a, b) => b.createdAtMs - a.createdAtMs)
+
+  return (
+    claims.find((c) => c.status === 'pending' || c.status === 'verified') || null
+  )
 }
 
 export async function submitClaim({
@@ -72,8 +80,16 @@ export async function submitClaim({
   if (!claimantUid) {
     throw new Error('You must be signed in to submit an ownership claim.')
   }
+  if (item.status === 'resolved') {
+    throw new Error('This item has already been marked as resolved.')
+  }
   if (claimantUid === item.reporterUid) {
     throw new Error('You cannot submit a claim on your own item report.')
+  }
+
+  const existingClaim = await fetchUserClaimForItem(item.id, claimantUid)
+  if (existingClaim) {
+    throw new Error('You already have an active claim on this item.')
   }
 
   const trimmedResponse = (verificationResponse || '').trim()
@@ -147,11 +163,13 @@ export async function fetchUserClaims(uid) {
     claimsCollection,
     where('claimantUid', '==', uid),
     orderBy('createdAt', 'desc'),
+    limit(50),
   )
   const receivedQuery = query(
     claimsCollection,
     where('ownerOrFinderUid', '==', uid),
     orderBy('createdAt', 'desc'),
+    limit(50),
   )
 
   const [submittedSnap, receivedSnap] = await Promise.all([

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
   AlertCircle,
@@ -17,7 +17,7 @@ import { Button } from '../components/common/Button'
 import { EmptyState } from '../components/common/EmptyState'
 import { ActivityCard } from '../components/dashboard/ActivityCard'
 import { StatCard } from '../components/dashboard/StatCard'
-import { useAuth } from '../contexts/AuthContext'
+import { useAuth } from '../contexts/authContext'
 import {
   clearUserNotifications,
   fetchDashboardData,
@@ -70,6 +70,7 @@ export function Dashboard() {
     profile?.displayName || user?.displayName || user?.email || 'Member'
 
   const [activeTab, setActiveTab] = useState('all')
+  const tabRefs = useRef({})
   const [reloadNonce, setReloadNonce] = useState(0)
   const [dashboardState, setDashboardState] = useState({
     uid: null,
@@ -190,6 +191,19 @@ export function Dashboard() {
     (c) => c.status === 'pending' || c.status === 'verified',
   ).length
 
+  function handleTabKeyDown(event, index) {
+    let nextIndex = null
+    if (event.key === 'ArrowRight') nextIndex = (index + 1) % TABS.length
+    else if (event.key === 'ArrowLeft') nextIndex = (index - 1 + TABS.length) % TABS.length
+    else if (event.key === 'Home') nextIndex = 0
+    else if (event.key === 'End') nextIndex = TABS.length - 1
+    if (nextIndex === null) return
+    event.preventDefault()
+    const nextTab = TABS[nextIndex]
+    setActiveTab(nextTab.id)
+    tabRefs.current[nextTab.id]?.focus()
+  }
+
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 sm:py-12 space-y-8">
       {/* Header */}
@@ -274,15 +288,22 @@ export function Dashboard() {
         aria-label="Dashboard sections"
         className="flex flex-wrap gap-2 border-b border-border pb-3"
       >
-        {TABS.map((tab) => {
+        {TABS.map((tab, index) => {
           const isSelected = activeTab === tab.id
           return (
             <button
               key={tab.id}
+              ref={(el) => {
+                tabRefs.current[tab.id] = el
+              }}
+              id={`dashboard-tab-${tab.id}`}
               type="button"
               role="tab"
               aria-selected={isSelected}
+              aria-controls="dashboard-tabpanel"
+              tabIndex={isSelected ? 0 : -1}
               onClick={() => setActiveTab(tab.id)}
+              onKeyDown={(e) => handleTabKeyDown(e, index)}
               className={`min-h-10 px-4 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
                 isSelected
                   ? 'bg-primary text-white font-semibold'
@@ -294,6 +315,12 @@ export function Dashboard() {
           )
         })}
       </div>
+
+      <div
+        id="dashboard-tabpanel"
+        role="tabpanel"
+        aria-labelledby={`dashboard-tab-${activeTab}`}
+      >
 
       {loading ? (
         <div
@@ -565,7 +592,7 @@ export function Dashboard() {
                       type="button"
                       disabled={notifActionBusy}
                       onClick={handleMarkAllRead}
-                      className="text-xs font-medium text-primary-text hover:underline cursor-pointer disabled:opacity-50"
+                      className="min-h-10 px-2 text-xs font-medium text-primary-text hover:underline cursor-pointer disabled:opacity-50"
                     >
                       Mark read
                     </button>
@@ -573,7 +600,7 @@ export function Dashboard() {
                       type="button"
                       disabled={notifActionBusy}
                       onClick={handleClearNotifications}
-                      className="text-xs font-medium text-text-subtle hover:text-text cursor-pointer disabled:opacity-50"
+                      className="min-h-10 px-2 text-xs font-medium text-text-subtle hover:text-text cursor-pointer disabled:opacity-50"
                     >
                       Clear
                     </button>
@@ -622,7 +649,8 @@ export function Dashboard() {
                             <button
                               type="button"
                               onClick={() => handleMarkNotificationRead(notif.id)}
-                              className="cursor-pointer shrink-0"
+                              className="min-h-10 inline-flex items-center cursor-pointer shrink-0"
+                              aria-label="Mark notification as read"
                               title="Mark as read"
                             >
                               <Badge tone="primary">New</Badge>
@@ -710,6 +738,7 @@ export function Dashboard() {
           </aside>
         </div>
       )}
+      </div>
     </div>
   )
 }

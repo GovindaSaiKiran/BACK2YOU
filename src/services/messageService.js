@@ -2,6 +2,8 @@ import {
   addDoc,
   collection,
   doc,
+  limit,
+  limitToLast,
   onSnapshot,
   orderBy,
   query,
@@ -9,13 +11,7 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore'
-import { db, firebaseConfigError, isFirebaseConfigured } from '../lib/firebase'
-
-function ensureFirestoreReady() {
-  if (!isFirebaseConfigured || !db) {
-    throw new Error(firebaseConfigError || 'Firebase Firestore is not configured.')
-  }
-}
+import { db, ensureFirestoreReady, isFirebaseConfigured } from '../lib/firebase'
 
 export function subscribeToUserConversations(uid, onData, onError) {
   if (!isFirebaseConfigured || !db || !uid) {
@@ -27,6 +23,7 @@ export function subscribeToUserConversations(uid, onData, onError) {
     collection(db, 'conversations'),
     where('participantUids', 'array-contains', uid),
     orderBy('lastMessageAt', 'desc'),
+    limit(50),
   )
 
   return onSnapshot(
@@ -53,6 +50,7 @@ export function subscribeToConversationMessages(conversationId, onData, onError)
   const messagesQuery = query(
     collection(db, 'conversations', conversationId, 'messages'),
     orderBy('createdAt', 'asc'),
+    limitToLast(100),
   )
 
   return onSnapshot(

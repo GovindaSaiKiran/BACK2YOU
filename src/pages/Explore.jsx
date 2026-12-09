@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { AlertCircle, PlusCircle, RefreshCw, Search } from 'lucide-react'
 import { Badge } from '../components/common/Badge'
 import { Button } from '../components/common/Button'
@@ -11,6 +11,7 @@ import {
   getItemCategories,
   getItemLocations,
 } from '../services/itemService'
+import { toMillis } from '../utils/dateUtils'
 
 const INITIAL_FILTERS = {
   query: '',
@@ -22,8 +23,10 @@ const INITIAL_FILTERS = {
 
 export function Explore() {
   const [filters, setFilters] = useState(INITIAL_FILTERS)
+  const [debouncedQuery, setDebouncedQuery] = useState('')
   const [reloadCount, setReloadCount] = useState(0)
-  const [items, setItems] = useState([])
+  const [filterReferenceMs, setFilterReferenceMs] = useState(() => Date.now())
+  const [rawItems, setRawItems] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
@@ -38,12 +41,20 @@ export function Explore() {
     filters.dateRange !== 'all'
 
   useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedQuery(filters.query.trim().toLowerCase())
+    }, 250)
+    return () => clearTimeout(timer)
+  }, [filters.query])
+
+  useEffect(() => {
     let cancelled = false
 
-    fetchItems(filters)
+    fetchItems()
       .then((results) => {
         if (!cancelled) {
-          setItems(results)
+          setRawItems(results)
+          setFilterReferenceMs(Date.now())
           setKnownLocations((prev) => {
             const merged = new Set(prev)
             for (const item of results) {
@@ -59,7 +70,7 @@ export function Explore() {
       })
       .catch((err) => {
         if (!cancelled) {
-          setItems([])
+          setRawItems([])
           setError(
             err?.message ||
               'Unable to load item reports right now. Please try again.',
@@ -71,17 +82,58 @@ export function Explore() {
     return () => {
       cancelled = true
     }
-  }, [filters, reloadCount])
+  }, [reloadCount])
+
+  const items = useMemo(() => {
+    const normalizedLocationFilter = filters.location.trim().toLowerCase()
+
+    return rawItems.filter((item) => {
+      if (filters.status !== 'all' && item.status !== filters.status) {
+        return false
+      }
+      if (filters.category !== 'all' && item.category !== filters.category) {
+        return false
+      }
+      if (
+        filters.location !== 'all' &&
+        !String(item.location || '').toLowerCase().includes(normalizedLocationFilter)
+      ) {
+        return false
+      }
+      if (filters.dateRange !== 'all') {
+        const itemMs = item.reportedAtMs ?? toMillis(item.createdAt)
+        if (!itemMs) return false
+        const diffHours = (filterReferenceMs - itemMs) / (1000 * 60 * 60)
+        if (filters.dateRange === '24h' && diffHours > 24) return false
+        if (filters.dateRange === '3d' && diffHours > 72) return false
+        if (filters.dateRange === '7d' && diffHours > 168) return false
+      }
+      if (debouncedQuery) {
+        const searchable = `${item.title} ${item.description} ${item.category} ${item.location} ${item.locationDetail}`.toLowerCase()
+        if (!searchable.includes(debouncedQuery)) {
+          return false
+        }
+      }
+      return true
+    })
+  }, [
+    rawItems,
+    debouncedQuery,
+    filterReferenceMs,
+    filters.status,
+    filters.category,
+    filters.location,
+    filters.dateRange,
+  ])
 
   function handleFilterChange(key, value) {
-    setError('')
-    setLoading(true)
+    setFilterReferenceMs(Date.now())
     setFilters((prev) => ({ ...prev, [key]: value }))
   }
 
   function handleReset() {
-    setError('')
-    setLoading(true)
+    setDebouncedQuery('')
+    setFilterReferenceMs(Date.now())
     setFilters(INITIAL_FILTERS)
   }
 

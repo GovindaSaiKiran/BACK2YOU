@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import {
   History,
@@ -9,13 +9,14 @@ import {
 import { AssistantPanel } from '../components/ai/AssistantPanel'
 import { Badge } from '../components/common/Badge'
 import { Button } from '../components/common/Button'
-import { useAuth } from '../contexts/AuthContext'
+import { useAuth } from '../contexts/authContext'
 import {
   deleteAIConversation,
   subscribeToUserAIConversations,
 } from '../services/aiService'
 
 export function AIAssistant() {
+  const historyId = useId()
   const { user, isAuthenticated } = useAuth()
   const [searchParams, setSearchParams] = useSearchParams()
   const initialConv = searchParams.get('c') || null
@@ -75,6 +76,7 @@ export function AIAssistant() {
       <div className="rounded-2xl border border-border bg-surface shadow-sm overflow-hidden grid grid-cols-1 lg:grid-cols-12 h-[calc(100dvh-10rem)] min-h-[540px]">
         {/* History Sidebar */}
         <aside
+          id={historyId}
           aria-label="AI conversation history"
           className={`lg:col-span-4 xl:col-span-3 border-b lg:border-b-0 lg:border-r border-border bg-bg/60 flex flex-col min-h-0 ${
             historyOpen ? 'block' : 'hidden lg:flex'
@@ -141,9 +143,9 @@ export function AIAssistant() {
                       disabled={deletingId === conv.id}
                       onClick={(e) => handleDeleteConversation(e, conv.id)}
                       aria-label={`Delete conversation ${conv.title || ''}`}
-                      className="p-1.5 rounded-md text-text-subtle hover:text-danger hover:bg-surface cursor-pointer disabled:opacity-50"
+                      className="w-10 h-10 inline-flex items-center justify-center rounded-md text-text-subtle hover:text-danger hover:bg-surface cursor-pointer disabled:opacity-50 shrink-0"
                     >
-                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      <Trash2 className="w-4 h-4" aria-hidden="true" />
                     </button>
                   </div>
                 )
@@ -178,6 +180,8 @@ export function AIAssistant() {
                 variant="outline"
                 size="sm"
                 className="lg:hidden"
+                aria-expanded={historyOpen}
+                aria-controls={historyId}
                 onClick={() => setHistoryOpen((prev) => !prev)}
               >
                 <History className="w-4 h-4" aria-hidden="true" />

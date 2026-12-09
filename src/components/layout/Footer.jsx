@@ -42,7 +42,7 @@ export function Footer() {
                 <li key={link.to}>
                   <Link
                     to={link.to}
-                    className="inline-flex items-center min-h-8 text-sm text-text-muted hover:text-primary-text transition-colors"
+                    className="inline-flex items-center min-h-10 text-sm text-text-muted hover:text-primary-text transition-colors"
                   >
                     {link.label}
                   </Link>
@@ -60,7 +60,7 @@ export function Footer() {
                 <li key={link.to}>
                   <Link
                     to={link.to}
-                    className="inline-flex items-center min-h-8 text-sm text-text-muted hover:text-primary-text transition-colors"
+                    className="inline-flex items-center min-h-10 text-sm text-text-muted hover:text-primary-text transition-colors"
                   >
                     {link.label}
                   </Link>

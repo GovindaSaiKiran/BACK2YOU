@@ -7,11 +7,10 @@ from __future__ import annotations
 import os
 
 from dotenv import load_dotenv
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 
 from .core.firebase_admin import init_firebase_admin
-from .core.rate_limiter import usage_tracker
 from .routers.ai import router as ai_router
 
 load_dotenv()
@@ -37,18 +36,25 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
 )
+
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    if request.url.path.startswith("/api"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
 
 app.include_router(ai_router)
 
 
 @app.get("/api/v1/health")
 def health_check():
-    return {
-        "status": "ok",
-        "projectId": os.getenv("FIREBASE_PROJECT_ID", "back2you-777bd"),
-        "model": os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
-        "usage": usage_tracker.snapshot(),
-    }
+    return {"status": "ok"}

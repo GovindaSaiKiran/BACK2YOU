@@ -13,7 +13,7 @@ const VARIANT_CLASSES = {
 }
 
 const SIZE_CLASSES = {
-  sm: 'min-h-9 px-3.5 py-1.5 text-sm gap-1.5',
+  sm: 'min-h-10 px-3.5 py-1.5 text-sm gap-1.5',
   md: 'min-h-11 px-5 py-2.5 text-sm sm:text-base gap-2',
   lg: 'min-h-12 px-6 py-3 text-base gap-2.5',
 }

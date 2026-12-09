@@ -10,7 +10,9 @@ Dual-mode Cloud Firestore gateway for BACK2YOU backend.
 
 from __future__ import annotations
 
+import logging
 import os
+import threading
 from datetime import datetime, timezone
 from typing import Any, Optional
 
@@ -19,7 +21,36 @@ from firebase_admin import firestore as admin_firestore
 
 from .firebase_admin import has_admin_credentials, init_firebase_admin
 
+logger = logging.getLogger(__name__)
 SERVER_TIMESTAMP = object()
+
+_http_client_lock = threading.Lock()
+_http_client: Optional[httpx.Client] = None
+
+
+def get_http_client() -> httpx.Client:
+    """Return a shared, connection-pooled httpx.Client for Firestore REST calls."""
+    global _http_client
+    if _http_client is None or _http_client.is_closed:
+        with _http_client_lock:
+            if _http_client is None or _http_client.is_closed:
+                _http_client = httpx.Client(
+                    timeout=10.0,
+                    limits=httpx.Limits(
+                        max_connections=40,
+                        max_keepalive_connections=20,
+                    ),
+                )
+    return _http_client
+
+
+def close_http_client() -> None:
+    """Close the shared Firestore REST httpx.Client on application shutdown."""
+    global _http_client
+    with _http_client_lock:
+        if _http_client is not None and not _http_client.is_closed:
+            _http_client.close()
+        _http_client = None
 
 
 class FirestoreGatewayError(RuntimeError):
@@ -143,8 +174,13 @@ class FirestoreGateway:
             )
         if resp.status_code == 404:
             raise FirestoreGatewayError("Requested record not found.", status_code=404)
+        logger.warning(
+            "Firestore REST error (%s): %s",
+            resp.status_code,
+            resp.text[:300],
+        )
         raise FirestoreGatewayError(
-            f"Firestore request failed ({resp.status_code}): {resp.text[:300]}",
+            f"Firestore request failed ({resp.status_code}).",
             status_code=502,
         )
 
@@ -159,8 +195,7 @@ class FirestoreGateway:
             return data
 
         url = f"{self._base_url}/{'/'.join(parts)}"
-        with httpx.Client(timeout=10.0) as client:
-            resp = client.get(url, headers=self._headers())
+        resp = get_http_client().get(url, headers=self._headers())
         if resp.status_code == 404:
             return None
         if resp.status_code >= 400:
@@ -175,8 +210,7 @@ class FirestoreGateway:
 
         url = f"{self._base_url}/{'/'.join(parts)}"
         body = {"fields": {k: _encode_value(v) for k, v in data.items()}}
-        with httpx.Client(timeout=10.0) as client:
-            resp = client.patch(url, headers=self._headers(), json=body)
+        resp = get_http_client().patch(url, headers=self._headers(), json=body)
         if resp.status_code >= 400:
             self._handle_http_error(resp)
         return _decode_doc(resp.json())
@@ -192,8 +226,7 @@ class FirestoreGateway:
 
         url = f"{self._base_url}/{'/'.join(parts)}"
         body = {"fields": {k: _encode_value(v) for k, v in data.items()}}
-        with httpx.Client(timeout=10.0) as client:
-            resp = client.post(url, headers=self._headers(), json=body)
+        resp = get_http_client().post(url, headers=self._headers(), json=body)
         if resp.status_code >= 400:
             self._handle_http_error(resp)
         return _decode_doc(resp.json())
@@ -207,8 +240,7 @@ class FirestoreGateway:
         url = f"{self._base_url}/{'/'.join(parts)}"
         params = [("updateMask.fieldPaths", key) for key in data.keys()]
         body = {"fields": {k: _encode_value(v) for k, v in data.items()}}
-        with httpx.Client(timeout=10.0) as client:
-            resp = client.patch(url, headers=self._headers(), params=params, json=body)
+        resp = get_http_client().patch(url, headers=self._headers(), params=params, json=body)
         if resp.status_code >= 400:
             self._handle_http_error(resp)
         return _decode_doc(resp.json())
@@ -220,8 +252,7 @@ class FirestoreGateway:
             return
 
         url = f"{self._base_url}/{'/'.join(parts)}"
-        with httpx.Client(timeout=10.0) as client:
-            resp = client.delete(url, headers=self._headers())
+        resp = get_http_client().delete(url, headers=self._headers())
         if resp.status_code == 404:
             return
         if resp.status_code >= 400:
@@ -306,12 +337,11 @@ class FirestoreGateway:
                 }
             ]
 
-        with httpx.Client(timeout=10.0) as client:
-            resp = client.post(
-                run_query_url,
-                headers=self._headers(),
-                json={"structuredQuery": structured},
-            )
+        resp = get_http_client().post(
+            run_query_url,
+            headers=self._headers(),
+            json={"structuredQuery": structured},
+        )
         if resp.status_code >= 400:
             self._handle_http_error(resp)
 

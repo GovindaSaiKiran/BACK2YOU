@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useLocation, useSearchParams } from 'react-router-dom'
-import { useForm } from 'react-hook-form'
+import { useForm, useWatch } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import {
   AlertCircle,
@@ -18,7 +18,7 @@ import { Button } from '../components/common/Button'
 import { Input } from '../components/common/Input'
 import { Select } from '../components/common/Select'
 import { ImageUploader } from '../components/items/ImageUploader'
-import { useAuth } from '../contexts/AuthContext'
+import { useAuth } from '../contexts/authContext'
 import {
   getItemCategories,
   getItemLocations,
@@ -59,7 +59,7 @@ export function ReportItem() {
     register,
     handleSubmit,
     trigger,
-    watch,
+    control,
     setValue,
     reset,
     formState: { errors },
@@ -77,7 +77,7 @@ export function ReportItem() {
     mode: 'onTouched',
   })
 
-  const values = watch()
+  const values = useWatch({ control })
 
   async function handleNextStep() {
     if (step === 1) {
@@ -329,8 +329,12 @@ export function ReportItem() {
                       : 'border-border bg-surface text-text-subtle'
                 }`}
               >
-                <span className="block text-[11px] uppercase tracking-wider opacity-80">
+                <span className="flex items-center gap-1 text-[11px] uppercase tracking-wider opacity-80">
+                  {isCompleted ? (
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  ) : null}
                   Step {item.id}
+                  {isCompleted ? <span className="sr-only"> (completed)</span> : null}
                 </span>
                 <span className="truncate block">{item.label}</span>
               </li>
@@ -473,7 +477,7 @@ export function ReportItem() {
                         setValue('location', loc, { shouldValidate: true, shouldTouch: true })
                       }
                       aria-pressed={isSelected}
-                      className={`px-2.5 py-1 rounded-full text-xs font-medium border transition-colors cursor-pointer ${
+                      className={`min-h-10 px-3 py-1.5 rounded-full text-xs font-medium border transition-colors cursor-pointer ${
                         isSelected
                           ? 'border-primary bg-primary-soft text-primary-text font-semibold'
                           : 'border-border bg-bg text-text-muted hover:text-text hover:border-border-strong'
@@ -539,10 +543,11 @@ export function ReportItem() {
                 maxLength={400}
                 value={privateHint}
                 onChange={(e) => setPrivateHint(e.target.value)}
+                aria-describedby="private-verification-hint-help"
                 placeholder="e.g., Custom Bluetooth device name, sticker inside lid, or initials engraved on back (never shown publicly)."
                 className="w-full rounded-lg border border-border-strong bg-surface px-3.5 py-2 text-sm text-text placeholder:text-text-subtle hover:border-text-subtle transition-colors"
               />
-              <p className="text-xs text-text-muted">
+              <p id="private-verification-hint-help" className="text-xs text-text-muted">
                 Stored in a private verification record visible only to you. Never
                 displayed on public listings.
               </p>

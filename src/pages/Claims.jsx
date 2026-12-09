@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import {
   AlertCircle,
@@ -14,7 +14,7 @@ import { Badge } from '../components/common/Badge'
 import { Button } from '../components/common/Button'
 import { EmptyState } from '../components/common/EmptyState'
 import { Modal } from '../components/common/Modal'
-import { useAuth } from '../contexts/AuthContext'
+import { useAuth } from '../contexts/authContext'
 import {
   CLAIM_STATUS_LABELS,
   RECOVERY_STEPS,
@@ -47,6 +47,7 @@ export function Claims() {
   const [searchParams] = useSearchParams()
   const requestedClaimId = searchParams.get('claim')
   const [filter, setFilter] = useState('all')
+  const tabRefs = useRef({})
   const [reloadNonce, setReloadNonce] = useState(0)
   const [claimsState, setClaimsState] = useState({
     uid: null,
@@ -147,6 +148,19 @@ export function Claims() {
     filter === 'all' ? true : claim.direction === filter,
   )
 
+  function handleTabKeyDown(event, index) {
+    let nextIndex = null
+    if (event.key === 'ArrowRight') nextIndex = (index + 1) % CLAIM_TABS.length
+    else if (event.key === 'ArrowLeft') nextIndex = (index - 1 + CLAIM_TABS.length) % CLAIM_TABS.length
+    else if (event.key === 'Home') nextIndex = 0
+    else if (event.key === 'End') nextIndex = CLAIM_TABS.length - 1
+    if (nextIndex === null) return
+    event.preventDefault()
+    const nextTab = CLAIM_TABS[nextIndex]
+    setFilter(nextTab.id)
+    tabRefs.current[nextTab.id]?.focus()
+  }
+
   return (
     <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-10 sm:py-12 space-y-8">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
@@ -173,15 +187,22 @@ export function Claims() {
         aria-label="Filter claims"
         className="flex flex-wrap gap-2 border-b border-border pb-3"
       >
-        {CLAIM_TABS.map((tab) => {
+        {CLAIM_TABS.map((tab, index) => {
           const isSelected = filter === tab.id
           return (
             <button
               key={tab.id}
+              ref={(el) => {
+                tabRefs.current[tab.id] = el
+              }}
+              id={`claims-tab-${tab.id}`}
               type="button"
               role="tab"
               aria-selected={isSelected}
+              aria-controls="claims-tabpanel"
+              tabIndex={isSelected ? 0 : -1}
               onClick={() => setFilter(tab.id)}
+              onKeyDown={(e) => handleTabKeyDown(e, index)}
               className={`min-h-10 px-4 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
                 isSelected
                   ? 'bg-primary text-white font-semibold'
@@ -193,6 +214,13 @@ export function Claims() {
           )
         })}
       </div>
+
+      <div
+        id="claims-tabpanel"
+        role="tabpanel"
+        aria-labelledby={`claims-tab-${filter}`}
+        className="space-y-5"
+      >
 
       {error ? (
         <div
@@ -411,6 +439,7 @@ export function Claims() {
           })}
         </div>
       )}
+      </div>
 
       <Modal
         isOpen={Boolean(selectedClaim)}

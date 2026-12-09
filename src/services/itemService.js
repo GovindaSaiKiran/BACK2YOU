@@ -14,9 +14,10 @@ import {
 } from 'firebase/firestore'
 import {
   db,
-  firebaseConfigError,
-  isFirebaseConfigured,
+  ensureFirestoreReady,
 } from '../lib/firebase'
+import { formatTimestamp, toMillis } from '../utils/dateUtils'
+import { scoreCandidateMatch } from '../utils/matching'
 
 export const ITEM_CATEGORIES = [
   'Electronics',
@@ -38,40 +39,12 @@ export const ITEM_LOCATIONS = [
   'Arts & Humanities Building',
 ]
 
-const STOP_WORDS = new Set([
-  'the',
-  'and',
-  'for',
-  'with',
-  'near',
-  'from',
-  'that',
-  'this',
-  'have',
-  'has',
-  'was',
-  'were',
-  'are',
-  'lost',
-  'found',
-  'item',
-  'left',
-  'inside',
-  'around',
-])
-
 export function getItemCategories() {
   return ITEM_CATEGORIES
 }
 
 export function getItemLocations() {
   return ITEM_LOCATIONS
-}
-
-function ensureFirestoreReady() {
-  if (!isFirebaseConfigured || !db) {
-    throw new Error(firebaseConfigError || 'Firebase Firestore is not configured.')
-  }
 }
 
 function compressImageToDataUrl(file, maxDimension = 720, quality = 0.72) {
@@ -115,7 +88,7 @@ function compressImageToDataUrl(file, maxDimension = 720, quality = 0.72) {
   })
 }
 
-function makeFallbackImage(category = 'Item', status = 'lost') {
+export function makeFallbackImage(category = 'Item', status = 'lost') {
   const palette =
     status === 'found'
       ? { bg: '#DCFCE7', accent: '#15803D' }
@@ -138,38 +111,6 @@ function makeFallbackImage(category = 'Item', status = 'lost') {
   return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`
 }
 
-function toMillis(value) {
-  if (!value) return null
-  if (typeof value?.toMillis === 'function') {
-    return value.toMillis()
-  }
-  if (value instanceof Date) {
-    return Number.isNaN(value.getTime()) ? null : value.getTime()
-  }
-  if (typeof value === 'number') {
-    return Number.isFinite(value) ? value : null
-  }
-  if (typeof value === 'string') {
-    const ms = new Date(value).getTime()
-    return Number.isNaN(ms) ? null : ms
-  }
-  if (typeof value?.seconds === 'number') {
-    return value.seconds * 1000
-  }
-  return null
-}
-
-function formatDateLabel(ms) {
-  if (!ms) return 'Date unavailable'
-  return new Intl.DateTimeFormat('en-US', {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-    hour: 'numeric',
-    minute: '2-digit',
-  }).format(new Date(ms))
-}
-
 export function normalizeItemDoc(docSnap) {
   const data = docSnap.data() || {}
   const reportedAtMs = toMillis(data.reportedAt) ?? toMillis(data.createdAt)
@@ -181,6 +122,8 @@ export function normalizeItemDoc(docSnap) {
   const category = data.category || 'Accessories'
   const status = data.status || 'lost'
 
+  const location = String(data.location || '').trim() || 'Campus (unspecified)'
+
   return {
     id: docSnap.id,
     reporterUid: data.reporterUid || '',
@@ -191,11 +134,11 @@ export function normalizeItemDoc(docSnap) {
     description,
     shortDescription,
     fullDescription: description,
-    location: data.location || '',
+    location,
     locationDetail: data.locationDetail || '',
     reportedAt: data.reportedAt || null,
     reportedAtMs,
-    reportedAtLabel: formatDateLabel(reportedAtMs),
+    reportedAtLabel: formatTimestamp(reportedAtMs, 'Date unavailable'),
     imageUrl,
     image: imageUrl || makeFallbackImage(category, status),
     imageAlt: imageUrl ? `${title} photo` : `${title} placeholder image`,
@@ -228,14 +171,19 @@ export async function fetchItems(filters = {}) {
   const nowMs = Date.now()
 
   return allItems.filter((item) => {
-    if (status !== 'all' && item.status !== status) {
+    if (status === 'all') {
+      if (item.status === 'resolved') return false
+    } else if (item.status !== status) {
       return false
     }
     if (category !== 'all' && item.category !== category) {
       return false
     }
-    if (location !== 'all' && item.location !== location) {
-      return false
+    if (location !== 'all') {
+      const targetLoc = location.trim().toLowerCase()
+      if (!item.location.toLowerCase().includes(targetLoc)) {
+        return false
+      }
     }
     if (dateRange !== 'all') {
       const itemMs = item.reportedAtMs ?? toMillis(item.createdAt)
@@ -285,14 +233,6 @@ export async function fetchItemById(id, currentUid = null) {
   return item
 }
 
-function extractKeywords(text) {
-  const tokens = String(text || '')
-    .toLowerCase()
-    .split(/[^a-z0-9]+/)
-    .filter((word) => word.length >= 3 && !STOP_WORDS.has(word))
-  return new Set(tokens)
-}
-
 export async function findCandidateMatches(item) {
   ensureFirestoreReady()
   if (!item || (item.status !== 'lost' && item.status !== 'found')) {
@@ -303,66 +243,30 @@ export async function findCandidateMatches(item) {
   const candidatesQuery = query(
     collection(db, 'items'),
     where('status', '==', targetStatus),
+    orderBy('createdAt', 'desc'),
     limit(50),
   )
 
   const snapshot = await getDocs(candidatesQuery)
-  const itemKeywords = extractKeywords(`${item.title} ${item.description}`)
-  const itemTimeMs = item.reportedAtMs ?? toMillis(item.createdAt)
-
   const scored = []
 
   for (const docSnap of snapshot.docs) {
     if (docSnap.id === item.id) continue
     const candidate = normalizeItemDoc(docSnap)
+    const match = scoreCandidateMatch(item, candidate)
+    if (!match) continue
 
-    let score = 0
-    const reasons = []
-
-    if (candidate.category && candidate.category === item.category) {
-      score += 40
-      reasons.push(`Same category (${candidate.category})`)
-    }
-
-    if (candidate.location && candidate.location === item.location) {
-      score += 30
-      reasons.push(`Same location (${candidate.location})`)
-    }
-
-    const candidateKeywords = extractKeywords(
-      `${candidate.title} ${candidate.description}`,
-    )
-    const overlap = [...itemKeywords].filter((word) => candidateKeywords.has(word))
-    if (overlap.length > 0) {
-      score += Math.min(40, overlap.length * 10)
-      reasons.push(`Shared keywords: ${overlap.slice(0, 3).join(', ')}`)
-    }
-
-    const candidateTimeMs = candidate.reportedAtMs ?? toMillis(candidate.createdAt)
-    if (itemTimeMs && candidateTimeMs) {
-      const diffHours = Math.abs(itemTimeMs - candidateTimeMs) / (1000 * 60 * 60)
-      if (diffHours <= 24) {
-        score += 20
-        reasons.push('Reported within 24 hours')
-      } else if (diffHours <= 168) {
-        score += 10
-        reasons.push('Reported within 7 days')
-      }
-    }
-
-    if (score >= 30) {
-      scored.push({
-        id: candidate.id,
-        title: candidate.title,
-        status: candidate.status,
-        category: candidate.category,
-        location: candidate.location,
-        reportedAtLabel: candidate.reportedAtLabel,
-        image: candidate.image,
-        score,
-        reason: reasons.join(' · '),
-      })
-    }
+    scored.push({
+      id: candidate.id,
+      title: candidate.title,
+      status: candidate.status,
+      category: candidate.category,
+      location: candidate.location,
+      reportedAtLabel: candidate.reportedAtLabel,
+      image: candidate.image,
+      score: match.score,
+      reason: match.reason,
+    })
   }
 
   scored.sort((a, b) => b.score - a.score)
