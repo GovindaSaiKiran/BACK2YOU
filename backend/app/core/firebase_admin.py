@@ -18,6 +18,8 @@ import google.auth
 from dotenv import load_dotenv
 from fastapi import Header, HTTPException, status
 from firebase_admin import auth, credentials
+from google.auth.transport import requests as google_requests
+from google.oauth2 import id_token as google_id_token
 
 load_dotenv()
 
@@ -92,22 +94,45 @@ def verify_firebase_id_token(authorization: Optional[str]) -> tuple[dict, str]:
         )
 
     init_firebase_admin()
-    check_revoked = _has_admin_credentials
+    project_id = os.getenv("FIREBASE_PROJECT_ID", "back2you-777bd").strip() or "back2you-777bd"
+
+    if _has_admin_credentials:
+        try:
+            claims = auth.verify_id_token(id_token, check_revoked=True)
+            return claims, id_token
+        except auth.RevokedIdTokenError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Firebase ID token has been revoked.",
+            ) from exc
+        except auth.ExpiredIdTokenError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Firebase ID token has expired. Please sign in again.",
+            ) from exc
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid Firebase ID token.",
+            ) from exc
 
     try:
-        claims = auth.verify_id_token(id_token, check_revoked=check_revoked)
+        claims = google_id_token.verify_firebase_token(
+            id_token,
+            google_requests.Request(),
+            audience=project_id,
+        )
+        if not claims or not claims.get("sub"):
+            raise ValueError("Missing subject claim in Firebase ID token.")
+        claims.setdefault("uid", claims["sub"])
         return claims, id_token
-    except auth.RevokedIdTokenError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Firebase ID token has been revoked.",
-        ) from exc
-    except auth.ExpiredIdTokenError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Firebase ID token has expired. Please sign in again.",
-        ) from exc
     except Exception as exc:
+        msg = str(exc).lower()
+        if "expired" in msg:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Firebase ID token has expired. Please sign in again.",
+            ) from exc
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid Firebase ID token.",
