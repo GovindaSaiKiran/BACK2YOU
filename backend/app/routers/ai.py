@@ -16,6 +16,15 @@ from pydantic import BaseModel, Field
 from ..core.firebase_admin import AuthenticatedUser, get_current_user, get_optional_user
 from ..core.firestore_client import FirestoreGateway, FirestoreGatewayError, SERVER_TIMESTAMP
 from ..core.rate_limiter import chat_rate_limiter, guest_rate_limiter, usage_tracker
+from ..core.security_audit import log_security_event
+from ..schemas.ai import (
+    AnalyzeImageResponse,
+    ChatResponse,
+    ConversationDetailResponse,
+    ConversationListResponse,
+    DeleteConversationResponse,
+    ExecuteActionResponse,
+)
 from ..services.agent_service import (
     load_conversation_messages,
     run_agent_turn,
@@ -124,14 +133,23 @@ def _extract_client_ip(request: Request) -> str:
 
 
 def _apply_rate_limit(request: Request, user: Optional[AuthenticatedUser]) -> None:
-    if user:
-        chat_rate_limiter.check(f"user:{user.uid}")
-    else:
-        client_host = _extract_client_ip(request)
-        guest_rate_limiter.check(f"guest:{client_host}")
+    try:
+        if user:
+            chat_rate_limiter.check(f"user:{user.uid}")
+        else:
+            client_host = _extract_client_ip(request)
+            guest_rate_limiter.check(f"guest:{client_host}")
+    except HTTPException:
+        log_security_event(
+            "rate_limit_exceeded",
+            severity="warning",
+            uid=user.uid if user else None,
+            subject=_extract_client_ip(request),
+        )
+        raise
 
 
-@router.post("/chat")
+@router.post("/chat", response_model=ChatResponse)
 def chat_endpoint(
     payload: ChatRequest,
     request: Request,
@@ -227,7 +245,7 @@ def chat_stream_endpoint(
     return StreamingResponse(event_stream(), media_type="text/event-stream")
 
 
-@router.get("/conversations")
+@router.get("/conversations", response_model=ConversationListResponse)
 def list_conversations(user: AuthenticatedUser = Depends(get_current_user)):
     firestore = FirestoreGateway(id_token=user.id_token)
     try:
@@ -242,7 +260,7 @@ def list_conversations(user: AuthenticatedUser = Depends(get_current_user)):
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
 
-@router.get("/conversations/{conversation_id}")
+@router.get("/conversations/{conversation_id}", response_model=ConversationDetailResponse)
 def get_conversation_detail(
     conversation_id: str,
     user: AuthenticatedUser = Depends(get_current_user),
@@ -268,7 +286,7 @@ def get_conversation_detail(
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
 
-@router.delete("/conversations/{conversation_id}")
+@router.delete("/conversations/{conversation_id}", response_model=DeleteConversationResponse)
 def delete_conversation(
     conversation_id: str,
     user: AuthenticatedUser = Depends(get_current_user),
@@ -301,7 +319,7 @@ def delete_conversation(
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
 
-@router.post("/analyze-image")
+@router.post("/analyze-image", response_model=AnalyzeImageResponse)
 async def analyze_image_endpoint(
     request: Request,
     file: Optional[UploadFile] = File(default=None),
@@ -342,7 +360,16 @@ async def analyze_image_endpoint(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail="Uploaded file is empty."
         )
-    _verify_image_magic_bytes(image_bytes, mime_type)
+    try:
+        _verify_image_magic_bytes(image_bytes, mime_type)
+    except HTTPException:
+        log_security_event(
+            "invalid_image_signature",
+            severity="warning",
+            uid=user.uid if user else None,
+            details={"claimed_mime": mime_type},
+        )
+        raise
 
     try:
         gemini = get_gemini_service()
@@ -362,7 +389,7 @@ async def analyze_image_endpoint(
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
 
-@router.post("/execute-confirmed-action")
+@router.post("/execute-confirmed-action", response_model=ExecuteActionResponse)
 def execute_confirmed_action_endpoint(
     payload: ExecuteActionRequest,
     request: Request,

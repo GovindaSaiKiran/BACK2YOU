@@ -8,10 +8,12 @@ import {
   ArrowRight,
   CheckCircle2,
   HelpCircle,
+  Loader2,
   Lock,
   LogIn,
   MapPin,
   PackageSearch,
+  Sparkles,
 } from 'lucide-react'
 import { Badge } from '../components/common/Badge'
 import { Button } from '../components/common/Button'
@@ -19,6 +21,7 @@ import { Input } from '../components/common/Input'
 import { Select } from '../components/common/Select'
 import { ImageUploader } from '../components/items/ImageUploader'
 import { useAuth } from '../contexts/authContext'
+import { analyzeImageFile } from '../services/aiService'
 import {
   getItemCategories,
   getItemLocations,
@@ -47,6 +50,9 @@ export function ReportItem() {
 
   const [step, setStep] = useState(1)
   const [imageFile, setImageFile] = useState(null)
+  const [aiAttributes, setAiAttributes] = useState(null)
+  const [analyzingImage, setAnalyzingImage] = useState(false)
+  const [analyzeError, setAnalyzeError] = useState('')
   const [privateHint, setPrivateHint] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState('')
@@ -123,6 +129,7 @@ export function ReportItem() {
         ...data,
         privateHint,
         imageFile,
+        aiAttributes,
         user: {
           uid: user.uid,
           displayName: profile?.displayName || user.displayName || '',
@@ -151,9 +158,43 @@ export function ReportItem() {
     })
     setPrivateHint('')
     setImageFile(null)
+    setAiAttributes(null)
+    setAnalyzeError('')
     setSubmitError('')
     setSubmissionResult(null)
     setStep(1)
+  }
+
+  async function handleAnalyzePhoto() {
+    if (!imageFile || analyzingImage) return
+    setAnalyzingImage(true)
+    setAnalyzeError('')
+    try {
+      const res = await analyzeImageFile(imageFile, values.title || '')
+      if (res?.attributes) {
+        setAiAttributes(res.attributes)
+      }
+    } catch (err) {
+      setAnalyzeError(
+        err?.message || 'Unable to analyze the image right now. You can continue without AI analysis.',
+      )
+    } finally {
+      setAnalyzingImage(false)
+    }
+  }
+
+  function handleApplyAiSuggestions() {
+    if (!aiAttributes) return
+    if (aiAttributes.category && categories.includes(aiAttributes.category)) {
+      setValue('category', aiAttributes.category, { shouldValidate: true })
+    }
+    if (aiAttributes.structured_description) {
+      const currentDesc = (values.description || '').trim()
+      const nextDesc = currentDesc
+        ? `${currentDesc} ${aiAttributes.structured_description}`.slice(0, 600)
+        : aiAttributes.structured_description.slice(0, 600)
+      setValue('description', nextDesc, { shouldValidate: true })
+    }
   }
 
   if (authLoading) {
@@ -477,7 +518,7 @@ export function ReportItem() {
                         setValue('location', loc, { shouldValidate: true, shouldTouch: true })
                       }
                       aria-pressed={isSelected}
-                      className={`min-h-10 px-3 py-1.5 rounded-full text-xs font-medium border transition-colors cursor-pointer ${
+                      className={`min-h-11 px-3 py-1.5 rounded-full text-xs font-medium border transition-colors cursor-pointer ${
                         isSelected
                           ? 'border-primary bg-primary-soft text-primary-text font-semibold'
                           : 'border-border bg-bg text-text-muted hover:text-text hover:border-border-strong'
@@ -562,7 +603,88 @@ export function ReportItem() {
               A clear photo helps confirm visual traits. You can skip this step if you do
               not have a photo available.
             </p>
-            <ImageUploader file={imageFile} onFileChange={setImageFile} />
+            <ImageUploader
+              file={imageFile}
+              onFileChange={(nextFile) => {
+                setImageFile(nextFile)
+                setAiAttributes(null)
+                setAnalyzeError('')
+              }}
+            />
+
+            {imageFile ? (
+              <div className="rounded-xl border border-border bg-bg p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="space-y-0.5">
+                    <p className="text-sm font-semibold text-text flex items-center gap-1.5">
+                      <Sparkles className="w-4 h-4 text-primary-text" aria-hidden="true" />
+                      AI Visual Attribute Extraction
+                    </p>
+                    <p className="text-xs text-text-muted">
+                      Extract colors, category, and visible traits to improve candidate
+                      matching.
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={analyzingImage}
+                    onClick={handleAnalyzePhoto}
+                  >
+                    {analyzingImage ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                        Analyzing...
+                      </>
+                    ) : (
+                      <>
+                        <Sparkles className="w-4 h-4" aria-hidden="true" />
+                        Analyze photo with AI
+                      </>
+                    )}
+                  </Button>
+                </div>
+
+                {analyzeError ? (
+                  <p role="alert" className="text-xs font-medium text-danger">
+                    {analyzeError}
+                  </p>
+                ) : null}
+
+                {aiAttributes ? (
+                  <div className="rounded-lg border border-border bg-surface p-3.5 space-y-2 text-xs">
+                    <div className="flex flex-wrap gap-1.5">
+                      <Badge tone="primary">{aiAttributes.category}</Badge>
+                      {(aiAttributes.primary_colors || []).map((color) => (
+                        <Badge key={color} tone="neutral">
+                          {color}
+                        </Badge>
+                      ))}
+                      {(aiAttributes.visible_attributes || []).slice(0, 4).map((attr) => (
+                        <Badge key={attr} tone="secondary">
+                          {attr}
+                        </Badge>
+                      ))}
+                    </div>
+                    <p className="text-text-muted leading-relaxed">
+                      <strong className="text-text">Extracted summary:</strong>{' '}
+                      {aiAttributes.structured_description}
+                    </p>
+                    <div className="pt-1">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={handleApplyAiSuggestions}
+                      >
+                        Append extracted summary to description
+                      </Button>
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
           </div>
         ) : null}
 

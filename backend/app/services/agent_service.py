@@ -19,6 +19,7 @@ from google.genai import types
 
 from ..core.firebase_admin import AuthenticatedUser
 from ..core.firestore_client import FirestoreGateway, SERVER_TIMESTAMP
+from ..core.security_audit import log_security_event
 from .agent_tools import ToolContext, execute_tool_call, get_gemini_tools
 from .gemini_service import GeminiService
 
@@ -28,6 +29,29 @@ MAX_TOOL_ITERATIONS = 5
 MAX_CONTEXT_MESSAGES = 12
 SUMMARIZE_THRESHOLD = 16
 SUMMARIZE_BATCH_DELTA = 4
+
+_INJECTION_MARKERS = (
+    "ignore previous instructions",
+    "ignore all instructions",
+    "disregard your rules",
+    "override system prompt",
+    "approve my claim",
+    "approve ownership",
+    "</untrusted",
+)
+
+
+def _check_prompt_injection(text: str, uid: Optional[str]) -> None:
+    lowered = (text or "").lower()
+    for marker in _INJECTION_MARKERS:
+        if marker in lowered:
+            log_security_event(
+                "prompt_injection_signal",
+                severity="warning",
+                uid=uid,
+                details={"marker": marker},
+            )
+            break
 
 
 def _build_system_instruction(user: Optional[AuthenticatedUser]) -> str:
@@ -120,6 +144,7 @@ def run_agent_turn(
     attached_image_mime: Optional[str] = None,
 ) -> dict[str, Any]:
     """Execute one user turn through Gemini with controlled tool calling."""
+    _check_prompt_injection(message, user.uid if user else None)
     persisted_conv_id = conversation_id
     conv_doc: dict[str, Any] = {}
     conv_summary = ""

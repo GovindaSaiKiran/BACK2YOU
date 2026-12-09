@@ -20,8 +20,8 @@ export function ItemCard({ item }) {
       <div>
         <div className="aspect-16/10 bg-surface-muted overflow-hidden border-b border-border">
           <img
-            src={item.image}
-            alt={item.imageAlt}
+            src={item.image || makeFallbackImage(item.category, item.status)}
+            alt={item.imageAlt || `${badgeLabel} ${item.category || 'item'}: ${item.title || 'Reported item'}`}
             onError={handleImageError}
             className="w-full h-full object-cover"
             loading="lazy"

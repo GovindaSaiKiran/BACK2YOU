@@ -491,23 +491,49 @@ export function ItemDetails() {
         ) : matchesError ? (
           <p className="text-sm text-text-muted">{matchesError}</p>
         ) : candidateMatches.length > 0 ? (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            {candidateMatches.map((match) => (
-              <Link
-                key={match.id}
-                to={`/item/${match.id}`}
-                className="block rounded-xl border border-border bg-bg p-4 hover:border-primary transition-colors space-y-2"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <Badge tone={match.status === 'lost' ? 'warning' : 'success'}>
-                    {match.status === 'lost' ? 'Lost' : 'Found'}
-                  </Badge>
-                  <span className="text-xs text-text-subtle">{match.location}</span>
-                </div>
-                <h3 className="text-base font-bold text-text">{match.title}</h3>
-                <p className="text-xs text-text-muted leading-relaxed">{match.reason}</p>
-              </Link>
-            ))}
+          <div className="space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              {candidateMatches.map((match) => (
+                <Link
+                  key={match.id}
+                  to={`/item/${match.id}`}
+                  className="block rounded-xl border border-border bg-bg p-4 hover:border-primary transition-colors space-y-2.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <Badge tone={match.status === 'lost' ? 'warning' : 'success'}>
+                        {match.status === 'lost' ? 'Lost' : 'Found'}
+                      </Badge>
+                      {match.signalStrength ? (
+                        <Badge tone="secondary">{match.signalStrength}</Badge>
+                      ) : null}
+                    </div>
+                    <span className="text-xs text-text-subtle">{match.location}</span>
+                  </div>
+                  <h3 className="text-base font-bold text-text">{match.title}</h3>
+                  {match.reasons?.length > 0 ? (
+                    <ul className="flex flex-wrap gap-1.5" aria-label="Matched signals">
+                      {match.reasons.map((sig) => (
+                        <li
+                          key={sig}
+                          className="text-[11px] px-2 py-0.5 rounded-md border border-border bg-surface text-text-muted"
+                        >
+                          {sig}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="text-xs text-text-muted leading-relaxed">
+                      {match.reason}
+                    </p>
+                  )}
+                </Link>
+              ))}
+            </div>
+            <p className="text-xs text-text-subtle">
+              Match signals reflect shared attributes (category, location, keywords, and
+              timing) to help discovery—they do not prove ownership.
+            </p>
           </div>
         ) : (
           <p className="text-sm text-text-muted">

@@ -101,6 +101,19 @@ export function scoreLocationMatch(locA, detailA, locB, detailB) {
   return { score: 0, matchType: 'none', label: '' }
 }
 
+export function extractAiText(aiAttributes) {
+  if (!aiAttributes || typeof aiAttributes !== 'object') return ''
+  const colors = Array.isArray(aiAttributes.primary_colors)
+    ? aiAttributes.primary_colors.join(' ')
+    : ''
+  const attrs = Array.isArray(aiAttributes.visible_attributes)
+    ? aiAttributes.visible_attributes.join(' ')
+    : ''
+  return `${colors} ${attrs} ${aiAttributes.brand_or_markings || ''} ${
+    aiAttributes.structured_description || ''
+  }`
+}
+
 export function scoreCandidateMatch(baseItem, candidateItem) {
   if (!baseItem || !candidateItem) return null
   if (
@@ -144,10 +157,14 @@ export function scoreCandidateMatch(baseItem, candidateItem) {
   }
 
   const baseKeywords = extractKeywords(
-    `${baseItem.title || ''} ${baseItem.description || ''} ${baseItem.locationDetail || ''}`,
+    `${baseItem.title || ''} ${baseItem.description || ''} ${
+      baseItem.locationDetail || ''
+    } ${extractAiText(baseItem.aiAttributes)}`,
   )
   const candKeywords = extractKeywords(
-    `${candidateItem.title || ''} ${candidateItem.description || ''} ${candidateItem.locationDetail || ''}`,
+    `${candidateItem.title || ''} ${candidateItem.description || ''} ${
+      candidateItem.locationDetail || ''
+    } ${extractAiText(candidateItem.aiAttributes)}`,
   )
   const sharedKeywords = [...baseKeywords].filter((word) =>
     candKeywords.has(word),
@@ -194,8 +211,16 @@ export function scoreCandidateMatch(baseItem, candidateItem) {
     return null
   }
 
+  const signalStrength =
+    score >= 70
+      ? 'Strong signal'
+      : score >= 50
+        ? 'Moderate signal'
+        : 'Possible overlap'
+
   return {
     score,
+    signalStrength,
     reasons,
     reason: reasons.join(' · '),
     sameCategory,

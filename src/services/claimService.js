@@ -46,6 +46,10 @@ function normalizeClaimDoc(docSnap, direction) {
   }
 }
 
+export const MAX_REJECTED_CLAIM_ATTEMPTS = 2
+export const REJECTED_CLAIM_COOLDOWN_MS = 15 * 60 * 1000 // 15 minutes
+export const MAX_ACTIVE_CLAIMS_PER_USER = 5
+
 export async function fetchUserClaimForItem(itemId, uid) {
   ensureFirestoreReady()
   if (!itemId || !uid) return null
@@ -64,6 +68,69 @@ export async function fetchUserClaimForItem(itemId, uid) {
   return (
     claims.find((c) => c.status === 'pending' || c.status === 'verified') || null
   )
+}
+
+async function getClaimAttemptPolicyStatus(itemId, uid) {
+  const existingQuery = query(
+    collection(db, 'claims'),
+    where('claimantUid', '==', uid),
+    where('itemId', '==', itemId),
+    limit(10),
+  )
+  const activeUserQuery = query(
+    collection(db, 'claims'),
+    where('claimantUid', '==', uid),
+    limit(20),
+  )
+
+  const [itemClaimsSnap, userClaimsSnap] = await Promise.all([
+    getDocs(existingQuery),
+    getDocs(activeUserQuery),
+  ])
+
+  const itemClaims = itemClaimsSnap.docs
+    .map((d) => normalizeClaimDoc(d, 'submitted'))
+    .sort((a, b) => b.createdAtMs - a.createdAtMs)
+
+  const activeClaim = itemClaims.find(
+    (c) => c.status === 'pending' || c.status === 'verified',
+  )
+  if (activeClaim) {
+    throw new Error('You already have an active claim on this item.')
+  }
+
+  const rejectedClaims = itemClaims.filter((c) => c.status === 'rejected')
+  if (rejectedClaims.length >= MAX_REJECTED_CLAIM_ATTEMPTS) {
+    throw new Error(
+      'Maximum verification attempts reached for this item. Please contact campus lost & found staff.',
+    )
+  }
+
+  if (rejectedClaims.length > 0) {
+    const latestRejectedMs =
+      toMillis(rejectedClaims[0].updatedAt) || rejectedClaims[0].createdAtMs
+    const elapsed = Date.now() - latestRejectedMs
+    if (latestRejectedMs > 0 && elapsed < REJECTED_CLAIM_COOLDOWN_MS) {
+      const waitMins = Math.max(
+        1,
+        Math.ceil((REJECTED_CLAIM_COOLDOWN_MS - elapsed) / 60000),
+      )
+      throw new Error(
+        `Please wait ${waitMins} minute${waitMins === 1 ? '' : 's'} before submitting another verification attempt for this item.`,
+      )
+    }
+  }
+
+  const totalPendingUserClaims = userClaimsSnap.docs.filter(
+    (d) => d.data()?.status === 'pending',
+  ).length
+  if (totalPendingUserClaims >= MAX_ACTIVE_CLAIMS_PER_USER) {
+    throw new Error(
+      `You have reached the limit of ${MAX_ACTIVE_CLAIMS_PER_USER} simultaneous pending claims.`,
+    )
+  }
+
+  return rejectedClaims.length + 1
 }
 
 export async function submitClaim({
@@ -87,10 +154,7 @@ export async function submitClaim({
     throw new Error('You cannot submit a claim on your own item report.')
   }
 
-  const existingClaim = await fetchUserClaimForItem(item.id, claimantUid)
-  if (existingClaim) {
-    throw new Error('You already have an active claim on this item.')
-  }
+  const attemptNumber = await getClaimAttemptPolicyStatus(item.id, claimantUid)
 
   const trimmedResponse = (verificationResponse || '').trim()
   if (!trimmedResponse) {
@@ -110,6 +174,8 @@ export async function submitClaim({
     ownerOrFinderName: safeOwnerName,
     status: 'pending',
     recoveryStep: 1,
+    attemptNumber,
+    flaggedForReview: false,
     verificationResponse: trimmedResponse,
     conversationId: null,
     createdAt: serverTimestamp(),
@@ -215,6 +281,41 @@ export async function updateClaimStatus(
     } catch {
       // Non-fatal if item status cannot be updated
     }
+
+    // Close any competing pending claims on the same item and notify those claimants
+    try {
+      const competingSnap = await getDocs(
+        query(
+          collection(db, 'claims'),
+          where('itemId', '==', itemId),
+          limit(25),
+        ),
+      )
+      for (const compDoc of competingSnap.docs) {
+        const compData = compDoc.data() || {}
+        if (compDoc.id === claimId || compData.status !== 'pending') continue
+        await updateDoc(compDoc.ref, {
+          status: 'rejected',
+          recoveryStep: 2,
+          updatedAt: serverTimestamp(),
+        })
+        if (compData.claimantUid) {
+          await addDoc(collection(db, 'notifications'), {
+            recipientUid: compData.claimantUid,
+            type: 'claim',
+            title: 'Item returned to verified owner',
+            body: itemTitle
+              ? `Another claim for "${itemTitle}" was completed and the item is now marked returned.`
+              : 'This item has been returned to its verified owner.',
+            relatedId: compDoc.id,
+            read: false,
+            createdAt: serverTimestamp(),
+          })
+        }
+      }
+    } catch {
+      // Non-fatal if competing claims query requires an index or fails
+    }
   }
 
   if (conversationId && status) {
@@ -245,4 +346,22 @@ export async function updateClaimStatus(
       // Non-fatal notification failure
     }
   }
+}
+
+export async function flagSuspiciousClaim(claimId, reason) {
+  ensureFirestoreReady()
+  if (!claimId) {
+    throw new Error('Claim ID is required.')
+  }
+  const trimmedReason = String(reason || '').trim()
+  if (trimmedReason.length < 5) {
+    throw new Error('Please provide a brief reason for flagging this claim.')
+  }
+  await updateDoc(doc(db, 'claims', claimId), {
+    flaggedForReview: true,
+    flagReason: trimmedReason.slice(0, 300),
+    status: 'rejected',
+    recoveryStep: 2,
+    updatedAt: serverTimestamp(),
+  })
 }

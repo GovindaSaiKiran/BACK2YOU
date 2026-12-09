@@ -1,23 +1,16 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import ReactMarkdown from 'react-markdown'
 import {
   AlertCircle,
-  Check,
-  CheckCircle2,
-  Copy,
   ImagePlus,
-  Loader2,
   RefreshCw,
   Send,
-  ShieldAlert,
   Sparkles,
   Square,
   Trash2,
-  X,
 } from 'lucide-react'
-import { Badge } from '../common/Badge'
 import { Button } from '../common/Button'
+import { MessageBubble } from './MessageBubble'
 import { useAuth } from '../../contexts/authContext'
 import {
   executeConfirmedAction,
@@ -41,41 +34,10 @@ const GUEST_SUGGESTIONS = [
   'What details should stay private when reporting?',
 ]
 
-function MarkdownMessage({ content }) {
-  return (
-    <div className="space-y-2 text-sm leading-relaxed wrap-break-word [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5 [&_li]:my-0.5 [&_code]:rounded [&_code]:bg-surface-muted [&_code]:px-1.5 [&_code]:py-0.5 [&_code]:text-xs [&_pre]:overflow-x-auto [&_pre]:rounded-lg [&_pre]:bg-surface-muted [&_pre]:p-3 [&_strong]:font-semibold">
-      <ReactMarkdown
-        components={{
-          a: ({ href, children }) => {
-            if (href && href.startsWith('/')) {
-              return (
-                <Link
-                  to={href}
-                  className="font-semibold text-primary-text underline hover:opacity-80"
-                >
-                  {children}
-                </Link>
-              )
-            }
-            return (
-              <a
-                href={href}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="font-semibold text-primary-text underline hover:opacity-80"
-              >
-                {children}
-              </a>
-            )
-          },
-        }}
-      >
-        {content || ''}
-      </ReactMarkdown>
-    </div>
-  )
-}
-
+/**
+ * Conversational AI assistant panel supporting streaming replies, image
+ * uploads, confirmation cards, and persistent authenticated threads.
+ */
 export function AssistantPanel({
   conversationId,
   onConversationChange,
@@ -103,7 +65,6 @@ export function AssistantPanel({
   const displayName =
     profile?.displayName || user?.displayName || user?.email?.split('@')[0] || 'there'
 
-  // Load persisted messages when switching to an existing conversation
   useEffect(() => {
     let cancelled = false
     if (!isAuthenticated || !conversationId) {
@@ -330,7 +291,6 @@ export function AssistantPanel({
 
   return (
     <div className={`flex flex-col h-full min-h-0 ${className}`.trim()}>
-      {/* Guest mode banner */}
       {!isAuthenticated ? (
         <div className="px-4 py-2.5 border-b border-border bg-surface-muted/60 flex flex-wrap items-center justify-between gap-2 text-xs text-text-muted">
           <span>
@@ -339,14 +299,13 @@ export function AssistantPanel({
           </span>
           <Link
             to="/login"
-            className="font-semibold text-primary-text hover:underline shrink-0"
+            className="inline-flex items-center min-h-11 px-1 font-semibold text-primary-text hover:underline shrink-0"
           >
             Sign in
           </Link>
         </div>
       ) : null}
 
-      {/* Message Stream */}
       <div
         role="log"
         aria-live="polite"
@@ -387,7 +346,7 @@ export function AssistantPanel({
                   key={prompt}
                   type="button"
                   onClick={() => submitPrompt(prompt)}
-                  className="text-left rounded-xl border border-border bg-bg hover:border-primary hover:bg-primary-soft/30 px-3.5 py-2.5 text-xs sm:text-sm text-text transition-colors cursor-pointer"
+                  className="text-left min-h-11 rounded-xl border border-border bg-bg hover:border-primary hover:bg-primary-soft/30 px-3.5 py-2.5 text-xs sm:text-sm text-text transition-colors cursor-pointer"
                 >
                   {prompt}
                 </button>
@@ -395,154 +354,20 @@ export function AssistantPanel({
             </div>
           </div>
         ) : (
-          messages.map((msg) => {
-            const isUser = msg.role === 'user'
-            return (
-              <div
-                key={msg.id}
-                className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}
-              >
-                <div
-                  className={`max-w-[90%] sm:max-w-[82%] rounded-2xl px-4 py-3 ${
-                    isUser
-                      ? 'bg-primary text-white rounded-br-sm text-sm'
-                      : 'bg-surface-muted/80 text-text border border-border rounded-bl-sm'
-                  }`}
-                >
-                  {msg.imagePreview ? (
-                    <img
-                      src={msg.imagePreview}
-                      alt="Uploaded item attachment"
-                      className="mb-2 max-h-40 rounded-lg border border-white/20 object-contain"
-                    />
-                  ) : msg.hasImage && isUser ? (
-                    <p className="text-[11px] opacity-85 mb-1">[Image attached]</p>
-                  ) : null}
-
-                  {isUser ? (
-                    <p className="whitespace-pre-wrap wrap-break-word">{msg.text}</p>
-                  ) : msg.streaming && !msg.text ? (
-                    <div role="status" className="flex items-center gap-2 text-xs text-text-muted py-1">
-                      <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-                      <span>Thinking...</span>
-                    </div>
-                  ) : (
-                    <MarkdownMessage content={msg.text} />
-                  )}
-
-                  {/* Pending Action Confirmation Cards */}
-                  {!isUser && msg.pendingActions?.length > 0 ? (
-                    <div className="mt-3 space-y-2.5">
-                      {msg.pendingActions.map((action) => {
-                        const state = actionStates[action.actionId] || {
-                          status: action.status || 'pending',
-                        }
-                        const isDone =
-                          state.status === 'executed' || state.status === 'cancelled'
-                        const isLoading = state.status === 'loading'
-
-                        return (
-                          <div
-                            key={action.actionId}
-                            className="rounded-xl border border-primary/30 bg-surface p-3.5 space-y-2.5"
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="text-xs font-bold text-text flex items-center gap-1.5">
-                                <ShieldAlert
-                                  className="w-4 h-4 text-primary-text shrink-0"
-                                  aria-hidden="true"
-                                />
-                                {action.title}
-                              </span>
-                              <Badge
-                                tone={
-                                  state.status === 'executed'
-                                    ? 'success'
-                                    : state.status === 'cancelled'
-                                      ? 'neutral'
-                                      : 'warning'
-                                }
-                              >
-                                {state.status}
-                              </Badge>
-                            </div>
-                            <p className="text-xs text-text-muted">{action.summary}</p>
-
-                            {state.message ? (
-                              <p
-                                className={`text-xs font-medium ${
-                                  state.status === 'error'
-                                    ? 'text-danger'
-                                    : 'text-success'
-                                }`}
-                              >
-                                {state.message}
-                              </p>
-                            ) : null}
-
-                            {!isDone ? (
-                              <div className="flex flex-wrap gap-2 pt-1">
-                                <Button
-                                  size="sm"
-                                  variant="primary"
-                                  disabled={isLoading}
-                                  onClick={() =>
-                                    handleActionDecision(action.actionId, 'confirm')
-                                  }
-                                >
-                                  <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
-                                  {isLoading ? 'Executing...' : 'Confirm & Save'}
-                                </Button>
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  disabled={isLoading}
-                                  onClick={() =>
-                                    handleActionDecision(action.actionId, 'cancel')
-                                  }
-                                >
-                                  <X className="w-3.5 h-3.5" aria-hidden="true" />
-                                  Cancel
-                                </Button>
-                              </div>
-                            ) : null}
-                          </div>
-                        )
-                      })}
-                    </div>
-                  ) : null}
-                </div>
-
-                {!isUser && msg.text && !msg.streaming ? (
-                  <div className="mt-1.5 flex flex-wrap items-center gap-2 px-1">
-                    <button
-                      type="button"
-                      onClick={() => handleCopy(msg.id, msg.text)}
-                      className="inline-flex items-center gap-1.5 min-h-10 px-2 rounded-md text-xs text-text-subtle hover:text-text hover:bg-surface-muted cursor-pointer"
-                      aria-label="Copy response"
-                    >
-                      {copiedId === msg.id ? (
-                        <>
-                          <Check className="w-3 h-3 text-success" aria-hidden="true" />
-                          <span>Copied</span>
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="w-3 h-3" aria-hidden="true" />
-                          <span>Copy</span>
-                        </>
-                      )}
-                    </button>
-                  </div>
-                ) : null}
-              </div>
-            )
-          })
+          messages.map((msg) => (
+            <MessageBubble
+              key={msg.id}
+              message={msg}
+              actionStates={actionStates}
+              copiedId={copiedId}
+              onCopy={handleCopy}
+              onActionDecision={handleActionDecision}
+            />
+          ))
         )}
         <div ref={endRef} />
       </div>
 
-      {/* Error & Retry Bar */}
       {chatError ? (
         <div
           role="alert"
@@ -558,7 +383,7 @@ export function AssistantPanel({
               onClick={() =>
                 submitPrompt(lastFailedPayload.text, lastFailedPayload.imageDataUrl)
               }
-              className="inline-flex items-center gap-1 font-semibold underline shrink-0 cursor-pointer"
+              className="inline-flex items-center min-h-11 px-2 gap-1 font-semibold underline shrink-0 cursor-pointer"
             >
               <RefreshCw className="w-3 h-3" aria-hidden="true" />
               Retry
@@ -567,7 +392,6 @@ export function AssistantPanel({
         </div>
       ) : null}
 
-      {/* Composer */}
       <form
         onSubmit={handleFormSubmit}
         className="p-3 sm:p-4 border-t border-border bg-bg/60 space-y-2"
@@ -594,7 +418,7 @@ export function AssistantPanel({
               type="button"
               onClick={clearSelectedImage}
               aria-label="Remove attached image"
-              className="w-10 h-10 inline-flex items-center justify-center rounded-lg text-text-subtle hover:text-danger hover:bg-surface-muted cursor-pointer"
+              className="w-11 h-11 inline-flex items-center justify-center rounded-lg text-text-subtle hover:text-danger hover:bg-surface-muted cursor-pointer"
             >
               <Trash2 className="w-4 h-4" aria-hidden="true" />
             </button>
@@ -607,6 +431,7 @@ export function AssistantPanel({
             id={fileInputId}
             type="file"
             accept="image/jpeg,image/png,image/webp"
+            aria-label="Attach item image"
             onChange={handleSelectImage}
             className="sr-only"
           />

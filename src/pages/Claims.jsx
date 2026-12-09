@@ -4,6 +4,7 @@ import {
   AlertCircle,
   CheckCircle2,
   Clock,
+  Flag,
   MessageSquare,
   PackageCheck,
   RefreshCw,
@@ -19,6 +20,7 @@ import {
   CLAIM_STATUS_LABELS,
   RECOVERY_STEPS,
   fetchUserClaims,
+  flagSuspiciousClaim,
   updateClaimStatus,
 } from '../services/claimService'
 import { formatTimestamp } from '../services/dashboardService'
@@ -58,6 +60,8 @@ export function Claims() {
   const [actionError, setActionError] = useState('')
   const [updatingClaimId, setUpdatingClaimId] = useState(null)
   const [selectedClaim, setSelectedClaim] = useState(null)
+  const [flaggingClaim, setFlaggingClaim] = useState(null)
+  const [flagReason, setFlagReason] = useState('')
 
   const loading =
     Boolean(uid) &&
@@ -79,7 +83,7 @@ export function Claims() {
           setClaimsState({
             uid,
             nonce: reloadNonce,
-            claims: result.all,
+            claims: Array.isArray(result?.all) ? result.all : [],
             error: '',
           })
         }
@@ -139,6 +143,37 @@ export function Claims() {
       )
     } catch (err) {
       setActionError(err?.message || 'Unable to update claim status.')
+    } finally {
+      setUpdatingClaimId(null)
+    }
+  }
+
+  async function handleFlagSubmit(event) {
+    event.preventDefault()
+    if (!flaggingClaim) return
+    setActionError('')
+    setUpdatingClaimId(flaggingClaim.id)
+    try {
+      await flagSuspiciousClaim(flaggingClaim.id, flagReason)
+      setClaimsState((prev) => ({
+        ...prev,
+        claims: prev.claims.map((c) =>
+          c.id === flaggingClaim.id
+            ? {
+                ...c,
+                flaggedForReview: true,
+                flagReason: flagReason.trim(),
+                status: 'rejected',
+                statusLabel: CLAIM_STATUS_LABELS.rejected,
+                recoveryStep: 2,
+              }
+            : c,
+        ),
+      }))
+      setFlaggingClaim(null)
+      setFlagReason('')
+    } catch (err) {
+      setActionError(err?.message || 'Unable to flag claim.')
     } finally {
       setUpdatingClaimId(null)
     }
@@ -315,6 +350,11 @@ export function Claims() {
                       <Badge tone={badgeProps.tone} icon={badgeProps.icon}>
                         {claim.statusLabel}
                       </Badge>
+                      {claim.flaggedForReview ? (
+                        <Badge tone="danger" icon={Flag}>
+                          Flagged for review
+                        </Badge>
+                      ) : null}
                     </div>
 
                     <h2 className="text-lg font-bold text-text">
@@ -367,6 +407,18 @@ export function Claims() {
                     <div className="flex flex-wrap gap-2 shrink-0">
                       {claim.status === 'pending' ? (
                         <>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            disabled={isBusy}
+                            onClick={() => {
+                              setFlagReason('')
+                              setFlaggingClaim(claim)
+                            }}
+                          >
+                            <Flag className="w-4 h-4 text-danger" aria-hidden="true" />
+                            Flag suspicious
+                          </Button>
                           <Button
                             variant="outline"
                             size="sm"
@@ -512,6 +564,56 @@ export function Claims() {
             </div>
           </div>
         ) : null}
+      </Modal>
+
+      <Modal
+        isOpen={Boolean(flaggingClaim)}
+        onClose={() => {
+          if (!updatingClaimId) setFlaggingClaim(null)
+        }}
+        title="Flag Suspicious Claim"
+      >
+        <form onSubmit={handleFlagSubmit} className="space-y-4 text-sm">
+          <p className="text-text-muted leading-relaxed">
+            Flagging rejects the claim and records the reason for campus lost &amp; found
+            moderation review.
+          </p>
+          <div className="space-y-1.5">
+            <label htmlFor="flag-reason" className="block text-sm font-medium text-text">
+              Reason for flagging{' '}
+              <span className="text-danger" aria-hidden="true">
+                *
+              </span>
+            </label>
+            <textarea
+              id="flag-reason"
+              rows={3}
+              required
+              minLength={5}
+              maxLength={300}
+              value={flagReason}
+              onChange={(e) => setFlagReason(e.target.value)}
+              placeholder="e.g., Verification details do not match, requesting off-platform payment, or repeated spam claims."
+              className="w-full rounded-lg border border-border-strong bg-surface px-3.5 py-2 text-sm text-text placeholder:text-text-subtle"
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setFlaggingClaim(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              variant="primary"
+              disabled={Boolean(updatingClaimId) || flagReason.trim().length < 5}
+            >
+              Submit flag
+            </Button>
+          </div>
+        </form>
       </Modal>
     </div>
   )

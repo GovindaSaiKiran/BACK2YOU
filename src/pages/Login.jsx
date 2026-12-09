@@ -189,7 +189,7 @@ export function Login() {
                   setResetFeedback({ type: '', message: '' })
                   setResetModalOpen(true)
                 }}
-                className="text-xs font-medium text-primary-text hover:underline cursor-pointer"
+                className="text-xs font-medium text-primary-text hover:underline inline-flex items-center min-h-11 cursor-pointer"
               >
                 Forgot password?
               </button>
@@ -219,7 +219,7 @@ export function Login() {
                 onClick={() => setShowPassword((prev) => !prev)}
                 aria-label={showPassword ? 'Hide password' : 'Show password'}
                 aria-pressed={showPassword}
-                className="absolute right-1 top-1/2 -translate-y-1/2 min-w-10 min-h-10 inline-flex items-center justify-center rounded-md text-text-muted hover:text-text hover:bg-surface-muted cursor-pointer"
+                className="absolute right-0.5 top-1/2 -translate-y-1/2 w-11 h-11 inline-flex items-center justify-center rounded-md text-text-muted hover:text-text hover:bg-surface-muted cursor-pointer"
               >
                 {showPassword ? (
                   <EyeOff className="w-4 h-4" aria-hidden="true" />
@@ -240,14 +240,14 @@ export function Login() {
             ) : null}
           </div>
 
-          <div className="flex items-center gap-2.5 pt-1">
+          <div className="flex items-center gap-2.5 min-h-11">
             <input
               id="remember-me"
               type="checkbox"
-              className="w-4 h-4 rounded border-border-strong accent-primary cursor-pointer"
+              className="w-5 h-5 rounded border-border-strong accent-primary cursor-pointer"
               {...register('rememberMe')}
             />
-            <label htmlFor="remember-me" className="text-sm text-text-muted cursor-pointer">
+            <label htmlFor="remember-me" className="text-sm text-text-muted inline-flex items-center min-h-11 cursor-pointer">
               Remember me on this device
             </label>
           </div>

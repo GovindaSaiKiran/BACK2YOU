@@ -219,6 +219,28 @@ export async function executeConfirmedAction({
   return response.json()
 }
 
+export async function analyzeImageFile(file, context = '') {
+  if (!file) {
+    throw new Error('Please choose an image file to analyze.')
+  }
+  const authHeaders = await getAuthHeaders()
+  const formData = new FormData()
+  formData.append('file', file)
+  if (context && context.trim()) {
+    formData.append('context', context.trim().slice(0, 200))
+  }
+
+  const response = await fetch(`${API_BASE}/analyze-image`, {
+    method: 'POST',
+    headers: { ...authHeaders },
+    body: formData,
+  })
+  if (!response.ok) {
+    throw new Error(await parseErrorResponse(response))
+  }
+  return response.json()
+}
+
 export function subscribeToUserAIConversations(uid, onData, onError) {
   if (!isFirebaseConfigured || !db || !uid) {
     onData?.([])

@@ -265,6 +265,8 @@ export async function findCandidateMatches(item) {
       reportedAtLabel: candidate.reportedAtLabel,
       image: candidate.image,
       score: match.score,
+      signalStrength: match.signalStrength,
+      reasons: match.reasons,
       reason: match.reason,
     })
   }
@@ -283,6 +285,7 @@ export async function submitItemReport({
   dateTime,
   privateHint = '',
   imageFile = null,
+  aiAttributes = null,
   user,
 }) {
   ensureFirestoreReady()
@@ -319,7 +322,7 @@ export async function submitItemReport({
     reportedAt,
     imageUrl,
     hasPrivateVerification: Boolean(trimmedHint),
-    aiAttributes: null,
+    aiAttributes: aiAttributes || null,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   })

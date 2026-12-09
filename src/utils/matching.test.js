@@ -110,5 +110,37 @@ describe('scoreCandidateMatch', () => {
     expect(res).not.toBeNull()
     expect(res.sameCategory).toBe(false)
     expect(res.sharedKeywords.length).toBeGreaterThanOrEqual(2)
+    expect(['Strong signal', 'Moderate signal', 'Possible overlap']).toContain(
+      res.signalStrength,
+    )
+  })
+
+  it('incorporates stored aiAttributes into keyword matching and signal strength', () => {
+    const lostWithAi = {
+      ...baseLost,
+      title: 'Missing item',
+      description: 'Lost near library desk.',
+      aiAttributes: {
+        primary_colors: ['Matte Black'],
+        visible_attributes: ['Engraved compass emblem', 'Brass zipper'],
+        structured_description: 'Matte black bifold leather sleeve.',
+      },
+    }
+    const foundWithAi = {
+      id: 'found-ai-1',
+      status: 'found',
+      category: 'Wallets',
+      title: 'Found item at library',
+      description: 'Has engraved compass emblem and brass zipper.',
+      location: 'Science Library',
+      reportedAtMs: now,
+    }
+
+    const res = scoreCandidateMatch(lostWithAi, foundWithAi)
+    expect(res).not.toBeNull()
+    expect(res.sharedKeywords).toEqual(
+      expect.arrayContaining(['engraved', 'compass', 'emblem', 'brass', 'zipper']),
+    )
+    expect(res.signalStrength).toBe('Strong signal')
   })
 })

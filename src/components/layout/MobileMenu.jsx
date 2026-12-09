@@ -51,7 +51,7 @@ export function MobileMenu({
             type="button"
             onClick={onClose}
             aria-label="Close navigation menu"
-            className="inline-flex items-center justify-center w-10 h-10 rounded-lg border border-border bg-surface text-text hover:bg-surface-muted transition-colors cursor-pointer"
+            className="inline-flex items-center justify-center w-11 h-11 rounded-lg border border-border bg-surface text-text hover:bg-surface-muted transition-colors cursor-pointer"
           >
             <X className="w-5 h-5" aria-hidden="true" />
           </button>

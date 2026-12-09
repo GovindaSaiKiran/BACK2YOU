@@ -12,7 +12,7 @@ export function ThemeToggle({ className = '' }) {
       aria-label={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
       aria-pressed={isDark}
       title={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
-      className={`inline-flex items-center justify-center w-10 h-10 rounded-lg border border-border bg-surface text-text hover:bg-surface-muted transition-colors duration-150 cursor-pointer ${className}`.trim()}
+      className={`inline-flex items-center justify-center w-11 h-11 rounded-lg border border-border bg-surface text-text hover:bg-surface-muted transition-colors duration-150 cursor-pointer ${className}`.trim()}
     >
       {isDark ? (
         <Sun className="w-5 h-5 text-warning" aria-hidden="true" />

@@ -202,7 +202,7 @@ export function Signup() {
                 onClick={() => setShowPassword((prev) => !prev)}
                 aria-label={showPassword ? 'Hide password' : 'Show password'}
                 aria-pressed={showPassword}
-                className="absolute right-1 top-1/2 -translate-y-1/2 min-w-10 min-h-10 inline-flex items-center justify-center rounded-md text-text-muted hover:text-text hover:bg-surface-muted cursor-pointer"
+                className="absolute right-0.5 top-1/2 -translate-y-1/2 w-11 h-11 inline-flex items-center justify-center rounded-md text-text-muted hover:text-text hover:bg-surface-muted cursor-pointer"
               >
                 {showPassword ? (
                   <EyeOff className="w-4 h-4" aria-hidden="true" />
@@ -283,16 +283,16 @@ export function Signup() {
           />
 
           <div className="space-y-1.5 pt-1">
-            <div className="flex items-start gap-2.5">
+            <div className="flex items-center gap-2.5 min-h-11">
               <input
                 id="accept-terms"
                 type="checkbox"
                 aria-invalid={Boolean(errors.acceptTerms)}
                 aria-describedby={errors.acceptTerms ? 'accept-terms-error' : undefined}
-                className="w-4 h-4 mt-0.5 rounded border-border-strong accent-primary cursor-pointer"
+                className="w-5 h-5 rounded border-border-strong accent-primary cursor-pointer shrink-0"
                 {...register('acceptTerms')}
               />
-              <label htmlFor="accept-terms" className="text-xs text-text-muted leading-relaxed cursor-pointer">
+              <label htmlFor="accept-terms" className="text-xs text-text-muted leading-relaxed py-2 cursor-pointer">
                 I acknowledge the{' '}
                 <Link to="/privacy" className="text-primary-text font-medium hover:underline">
                   Privacy &amp; Safety guidelines

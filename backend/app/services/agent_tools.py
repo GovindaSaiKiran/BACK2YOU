@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field, ValidationError
 from ..core.firebase_admin import AuthenticatedUser
 from ..core.firestore_client import FirestoreGateway, FirestoreGatewayError, SERVER_TIMESTAMP
 from ..core.rate_limiter import usage_tracker
+from ..core.security_audit import log_security_event
 from .gemini_service import GeminiService, GeminiServiceError
 
 PENDING_ACTION_TTL_MINUTES = 15
@@ -891,11 +892,25 @@ def execute_tool_call(
     """Validate and execute a registered backend tool safely."""
     handler = TOOL_HANDLERS.get(name)
     if not handler:
+        log_security_event(
+            "disallowed_tool_requested",
+            severity="warning",
+            uid=ctx.user.uid if ctx.user else None,
+            subject=name,
+        )
         return {"ok": False, "error": f"Unknown or disallowed tool '{name}'."}
 
     usage_tracker.inc("tool_calls")
     try:
-        return handler(ctx, args or {})
+        result = handler(ctx, args or {})
+        if result.get("permission_denied"):
+            log_security_event(
+                "tool_permission_denied",
+                severity="warning",
+                uid=ctx.user.uid if ctx.user else None,
+                subject=name,
+            )
+        return result
     except ValidationError as exc:
         return {"ok": False, "error": f"Invalid arguments: {exc.errors()[0]['msg']}"}
     except (FirestoreGatewayError, GeminiServiceError) as exc:

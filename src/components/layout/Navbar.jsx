@@ -49,7 +49,7 @@ export function Navbar() {
                 key={item.label}
                 to={`/#${item.sectionId}`}
                 onClick={(e) => handleSectionClick(e, item.sectionId)}
-                className="px-3.5 py-2 rounded-lg text-sm font-medium text-text-muted hover:text-text hover:bg-surface-muted transition-colors"
+                className="inline-flex items-center min-h-11 px-3.5 py-2 rounded-lg text-sm font-medium text-text-muted hover:text-text hover:bg-surface-muted transition-colors"
               >
                 {item.label}
               </Link>
@@ -59,7 +59,7 @@ export function Navbar() {
                 to={item.to}
                 end={item.to === '/'}
                 className={({ isActive }) =>
-                  `px-3.5 py-2 rounded-lg text-sm font-medium transition-colors ${
+                  `inline-flex items-center min-h-11 px-3.5 py-2 rounded-lg text-sm font-medium transition-colors ${
                     isActive
                       ? 'text-primary-text bg-primary-soft font-semibold'
                       : 'text-text-muted hover:text-text hover:bg-surface-muted'
@@ -104,7 +104,7 @@ export function Navbar() {
             aria-label="Open navigation menu"
             aria-expanded={mobileOpen}
             aria-controls="mobile-navigation-drawer"
-            className="lg:hidden inline-flex items-center justify-center w-10 h-10 rounded-lg border border-border bg-surface text-text hover:bg-surface-muted transition-colors cursor-pointer"
+            className="lg:hidden inline-flex items-center justify-center w-11 h-11 rounded-lg border border-border bg-surface text-text hover:bg-surface-muted transition-colors cursor-pointer"
           >
             <Menu className="w-5 h-5" aria-hidden="true" />
           </button>
