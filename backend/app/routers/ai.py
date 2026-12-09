@@ -276,6 +276,12 @@ def get_conversation_detail(
                 detail="Conversation not found.",
             )
         if conv.get("uid") != user.uid:
+            log_security_event(
+                "cross_user_conversation_access",
+                severity="warning",
+                uid=user.uid,
+                subject=conversation_id,
+            )
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Access denied.",
@@ -302,6 +308,12 @@ def delete_conversation(
                 detail="Conversation not found.",
             )
         if conv.get("uid") != user.uid:
+            log_security_event(
+                "cross_user_conversation_access",
+                severity="warning",
+                uid=user.uid,
+                subject=conversation_id,
+            )
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Access denied.",

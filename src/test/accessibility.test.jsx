@@ -13,6 +13,11 @@ import { Claims } from '../pages/Claims'
 import { Messages } from '../pages/Messages'
 import { Modal } from '../components/common/Modal'
 import { AssistantPanel } from '../components/ai/AssistantPanel'
+import { PageLayout } from '../components/layout/PageLayout'
+import { ThemeProvider } from '../hooks/useTheme'
+import { AIAssistant } from '../pages/AIAssistant'
+import { ItemDetails } from '../pages/ItemDetails'
+import { Routes, Route } from 'react-router-dom'
 
 vi.mock('../contexts/authContext', () => ({
   useAuth: () => ({
@@ -29,28 +34,30 @@ vi.mock('../contexts/authContext', () => ({
 
 vi.mock('../services/itemService', async (importOriginal) => {
   const actual = await importOriginal()
+  const sampleItem = {
+    id: 'item-1',
+    title: 'Black Leather Wallet',
+    status: 'lost',
+    category: 'Wallets',
+    location: 'Science Library',
+    locationDetail: 'Second floor study desk',
+    description: 'Bifold wallet with silver zipper.',
+    shortDescription: 'Bifold wallet with silver zipper.',
+    fullDescription: 'Bifold wallet with silver zipper.',
+    reportedAt: '2026-12-08T10:00:00Z',
+    reportedAtLabel: 'Dec 8, 2026',
+    reporterUid: 'other-uid',
+    reporterAlias: 'Jordan',
+    image: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg"></svg>',
+    imageAlt: 'Black Leather Wallet placeholder image',
+    hasPrivateVerification: true,
+  }
   return {
     ...actual,
-    fetchItems: vi.fn().mockResolvedValue([
-      {
-        id: 'item-1',
-        title: 'Black Leather Wallet',
-        status: 'lost',
-        category: 'Wallets',
-        location: 'Science Library',
-        locationDetail: 'Second floor study desk',
-        description: 'Bifold wallet with silver zipper.',
-        shortDescription: 'Bifold wallet with silver zipper.',
-        reportedAt: '2026-12-08T10:00:00Z',
-        reportedAtLabel: 'Dec 8, 2026',
-        reporterUid: 'other-uid',
-        reporterAlias: 'Jordan',
-        image: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg"></svg>',
-        imageAlt: 'Black Leather Wallet placeholder image',
-      },
-    ]),
+    fetchItems: vi.fn().mockResolvedValue([sampleItem]),
+    fetchItemById: vi.fn().mockResolvedValue(sampleItem),
+    findCandidateMatches: vi.fn().mockResolvedValue([]),
     submitItemReport: vi.fn().mockResolvedValue({ id: 'new-item-1' }),
-    fetchCandidateMatches: vi.fn().mockResolvedValue([]),
   }
 })
 
@@ -125,11 +132,13 @@ vi.mock('../services/claimService', () => {
       rejected: 'Rejected',
       returned: 'Returned',
     },
+    fetchUserClaimForItem: vi.fn().mockResolvedValue(null),
     fetchUserClaims: vi.fn().mockResolvedValue({
       all: claimList,
       submitted: claimList,
       received: [],
     }),
+    submitClaim: vi.fn().mockResolvedValue({ claimId: 'claim-new' }),
     updateClaimStatus: vi.fn().mockResolvedValue(undefined),
     flagSuspiciousClaim: vi.fn().mockResolvedValue(undefined),
   }
@@ -168,6 +177,11 @@ vi.mock('../services/aiService', () => ({
   fileToDataUrl: vi.fn().mockResolvedValue('data:image/png;base64,iVBORw0KGgo='),
   sendAIChatStream: vi.fn().mockResolvedValue({ reply: 'Mocked reply', toolsUsed: [] }),
   fetchAIConversationDetail: vi.fn().mockResolvedValue({ messages: [] }),
+  subscribeToUserAIConversations: vi.fn((_uid, onData) => {
+    onData([{ id: 'ai-conv-1', title: 'Wallet Search Help', lastMessageText: 'Found 1 match' }])
+    return () => {}
+  }),
+  deleteAIConversation: vi.fn().mockResolvedValue(undefined),
   executeConfirmedAction: vi.fn().mockResolvedValue({ result: { message: 'Done' } }),
   analyzeImageFile: vi.fn().mockResolvedValue({
     category: 'Wallets',
@@ -307,6 +321,50 @@ describe('WCAG 2.2 AA Automated Accessibility (axe-core)', () => {
       <MemoryRouter>
         <AssistantPanel conversationId={null} />
       </MemoryRouter>,
+    )
+    await expectNoSeriousAxeViolations(container)
+  })
+
+  it('AIAssistant page has zero serious/critical axe violations', async () => {
+    const { container, getByText } = render(
+      <MemoryRouter>
+        <main>
+          <AIAssistant />
+        </main>
+      </MemoryRouter>,
+    )
+    await waitFor(() => expect(getByText('Wallet Search Help')).toBeInTheDocument())
+    await expectNoSeriousAxeViolations(container)
+  })
+
+  it('ItemDetails page has zero serious/critical axe violations', async () => {
+    const { container, getByText } = render(
+      <MemoryRouter initialEntries={['/item/item-1']}>
+        <Routes>
+          <Route
+            path="/item/:id"
+            element={
+              <main>
+                <ItemDetails />
+              </main>
+            }
+          />
+        </Routes>
+      </MemoryRouter>,
+    )
+    await waitFor(() => expect(getByText('Black Leather Wallet')).toBeInTheDocument())
+    await expectNoSeriousAxeViolations(container)
+  })
+
+  it('PageLayout shell with Navbar, skip link, and Footer has zero serious/critical axe violations', async () => {
+    const { container } = render(
+      <ThemeProvider>
+        <MemoryRouter>
+          <PageLayout>
+            <Home />
+          </PageLayout>
+        </MemoryRouter>
+      </ThemeProvider>,
     )
     await expectNoSeriousAxeViolations(container)
   })
